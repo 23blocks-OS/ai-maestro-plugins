@@ -3,7 +3,7 @@
 # It asks the agent's controller, which holds the key and refuses what the protocol refuses. It speaks AI Maestro's
 # controller API; apps/controller offers the same operations over MCP.
 #
-# Version: 1.0.0
+# Version: 1.0.1
 set -u -o pipefail
 
 API="${AIMAESTRO_API:-http://localhost:23000}"
@@ -17,7 +17,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required"
 
 usage() {
   cat <<'USAGE'
-Usage: adp-device.sh [--agent <id>] <command> ...
+Usage: adp-device.sh <command> ... [--agent <id>]
 
 Commands:
   list [--refresh] [--json]          Your devices, and which one is active
@@ -38,13 +38,16 @@ The device's own grants still apply: if one is refused, ask the person at the de
 USAGE
 }
 
+# --agent counts before or after the command: `adp-device.sh list --agent <id>` must not act as AIM_AGENT_ID
+rest=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) [ $# -ge 2 ] || die "--agent needs an id"; AGENT="$2"; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
-    *) break ;;
+    -h|--help) [ ${#rest[@]} -eq 0 ] && { usage; exit 0; }; rest+=("$1"); shift ;;
+    *) rest+=("$1"); shift ;;
   esac
 done
+set -- ${rest[@]+"${rest[@]}"}
 [ $# -ge 1 ] || { usage; exit 1; }
 [ -n "$AGENT" ] || die "AIM_AGENT_ID is not set: this command runs inside an AI Maestro agent, or give --agent <id>"
 BASE="$API/api/agents/$(jq -rn --arg a "$AGENT" '$a | @uri')/devices"
