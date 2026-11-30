@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.35] - 2026-11-30
+
+- `aimaestro-agent.sh plugin install` no longer aborts under macOS `/bin/bash` 3.2 when the plugin has no skill folder; it finishes and restarts the agent. From #93 by chronosox.
+
 ## [1.19.34] - 2026-11-29
 
 - Rebuilt with the native Windows (Git Bash) fixes from agentmessaging/claude-plugin#60 (AMP scripts) and agentmessaging/agent-identity#28 (AID scripts).
