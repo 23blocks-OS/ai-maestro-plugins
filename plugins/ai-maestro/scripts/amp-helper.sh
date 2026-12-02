@@ -1546,27 +1546,13 @@ save_to_inbox() {
         load_config 2>/dev/null || true
         local local_tenant="${AMP_TENANT:-default}"
 
-        # Check if signature is present (assume valid for local, need verification for external)
-        local signature=$(echo "$message_json" | jq -r '.envelope.signature // empty')
+        # Trusted only when the signature checks out against the key registered for the sender's
+        # address (protocol 07). A local-looking address proves nothing by itself: anything that
+        # can write a message can claim one. Any .local block came with the message, so it is
+        # dropped first: a "the server verified it" record from the sender is not the server's.
         local sig_valid="false"
-
-        # For local messages (same provider domain), trust them
-        # Use parse_address for proper provider extraction (prevents trusting arbitrary .local domains)
-        local _save_from_provider=""
-        parse_address "$from"
-        _save_from_provider="$ADDR_PROVIDER"
-
-        if [ "$_save_from_provider" = "${AMP_PROVIDER_DOMAIN}" ] || \
-           [ "$_save_from_provider" = "aimaestro.local" ]; then
-            sig_valid="true"
-        elif [ -n "$signature" ]; then
-            # External messages: default to unverified (SEC-03)
-            # TODO: Attempt sender key lookup via provider API when available.
-            # Currently, external messages default to untrusted because we lack
-            # the sender's public key locally. A future version should query
-            # the sender's provider for their public key and verify the signature.
-            sig_valid="false"
-        fi
+        amp_verify_message "$(echo "$message_json" | jq -c 'del(.local)')"
+        [ "$AMP_VERIFY_STATE" = "VERIFIED" ] && sig_valid="true"
 
         # Apply security
         message_json=$(apply_content_security "$message_json" "$local_tenant" "$sig_valid")
