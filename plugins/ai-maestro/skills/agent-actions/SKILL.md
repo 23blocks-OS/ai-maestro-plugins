@@ -1,10 +1,10 @@
 ---
 name: agent-actions
-description: Create and update interactive pages (canvases, HTML or A2UI) that the user sees in the AI Maestro dashboard, and handle what they click, submit or select. Use when the user asks to see something visually (a dashboard, chart, table or report), asks for a form, picker, approval or review flow, or when a [CANVAS] interaction notification arrives. Not for one-line answers, code or terminal commands.
+description: Create and update interactive pages (canvases, HTML or A2UI) that the user sees in the AI Maestro dashboard, and handle what they click, submit or select. Use when the user asks to see something visually (a dashboard, chart, table, report, 3D model or animated explainer), asks for a form, picker, approval or review flow, or when a [CANVAS] interaction notification arrives. Not for one-line answers, code or terminal commands.
 license: Apache-2.0
 compatibility: Requires AI Maestro dashboard. Agent must have an ID registered in ~/.aimaestro/agents/.
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
   homepage: "https://agentactions.org"
   repository: "https://github.com/agentmessaging/agent-actions"
 ---
@@ -93,3 +93,7 @@ curl -s "http://localhost:23000/api/agents/$AIM_AGENT_ID/canvas?file=reports/wee
 ```
 
 Paths are relative to the canvas directory; the API rejects `..` and absolute paths. Protocol specification: https://agentactions.org
+
+## Cinematic and 3D pages (opt-in)
+
+For "explain this to me", presentations, meeting-room pages, simulations and anything that should feel cinematic, a page can use three.js (and cannon-es for physics). A canvas cannot load a CDN, so `scripts/build-3d-page.sh` inlines the libraries into a page; that adds about 700 KB (physics about 120 KB more), so never use it for reports, tables or approvals. Ready templates: step-by-step explainer, before/after, bill of materials, physics, gravity, a running engine, a pool table, and a Blender model viewer. For film-quality stills, render with Blender (Cycles) instead of running 3D live. Templates, rules, Blender pipeline and gotchas: [references/3d-pages.md](references/3d-pages.md).

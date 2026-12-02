@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>3D model</title>
+<style>:root{--bg:#fff;--fg:#1c1f26;--mut:#667085}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;max-width:860px}h1{font-size:20px;margin:0 0 10px}
+#stage{width:100%;height:380px;border-radius:10px;background:#0f1217;display:block}#fb,#msg{color:var(--mut);font-size:12px;margin-top:8px}#fb{display:none}</style></head><body>
+<h1 id="ttl"></h1><canvas id="stage"></canvas><div id="fb">3D is not available here.</div><div id="msg"></div>
+<!-- Edit only this block. The model itself is added by the build script: GLB=model.glb build-3d-page.sh ... -->
+<script type="application/json" id="page-data">{"title":"Model made in Blender","note":"Exported as .glb, inlined, loaded with GLTFLoader."}</script>
+<!--GLB-->
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),msg=document.getElementById('msg');
+document.getElementById('ttl').textContent=D.title;msg.textContent=D.note;
+let model=null;
+const st=Stage(document.getElementById('stage'),{fallback:document.getElementById('fb'),update(dt,t,reduced){if(model)model.rotation.y+=dt*.5;}});
+const G=document.getElementById('glb');
+if(st.ok&&G){const bin=atob(JSON.parse(G.textContent).b64),buf=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+ new THREE.GLTFLoader().parse(buf.buffer,'',gltf=>{model=gltf.scene;const box=new THREE.Box3().setFromObject(model),c=box.getCenter(new THREE.Vector3()),sz=box.getSize(new THREE.Vector3()).length();
+  model.position.sub(c);st.scene.add(model);st.cam.position.set(0,sz*.25,sz*1.6);st.cam.lookAt(0,0,0);st.draw();
+  try{maestro.send('custom','model-loaded',{ok:true,bytes:buf.length})}catch(e){}},err=>{msg.textContent='Model failed to load: '+(err.message||err);});}
+else if(!G)msg.textContent='No model was inlined (set GLB=... when building).';
+</script></body></html>

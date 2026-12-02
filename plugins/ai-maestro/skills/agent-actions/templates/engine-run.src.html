@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Running engine</title>
+<style>:root{--bg:#fff;--fg:#1c1f26;--mut:#667085;--card:#f6f7f9;--line:#e3e6ea}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3;--card:#1d2026;--line:#2c3038}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;max-width:980px}h1{font-size:20px;margin:0 0 2px}.sub{color:var(--mut);font-size:12px}
+.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px;margin-top:10px}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+#stage{width:100%;height:440px;border-radius:10px;background:#0f1217;display:block;cursor:grab;touch-action:none}
+.bar{display:flex;gap:12px;align-items:center;margin-top:8px;flex-wrap:wrap}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit}
+label{color:var(--mut);font-size:12px;display:flex;gap:6px;align-items:center}input[type=range]{flex:1;min-width:120px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--mut)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;color:#fff}.p0{background:#d9480f}.p1{background:#6b7280}.p2{background:#2563eb}.p3{background:#7c3aed}#fb{display:none;color:var(--mut)}.note{color:var(--mut);font-size:12px;margin-top:8px}</style></head><body>
+<h1 id="ttl"></h1><div class="sub" id="sub"></div>
+<div class="grid"><div><canvas id="stage"></canvas><div id="fb">3D is not available here; the stroke table still follows the crank angle.</div>
+<div class="bar"><button id="pp">Pause</button><label>Speed <input id="sp" type="range" min="5" max="100" value="30"></label><label><input id="cut" type="checkbox" checked> Cutaway</label></div>
+<div class="bar"><label style="flex:1">Crank angle <input id="ang" type="range" min="0" max="719" value="0"></label><span class="sub" id="av"></span></div></div>
+<div><table><thead><tr><th>Cylinder</th><th>Stroke now</th></tr></thead><tbody id="rows"></tbody></table><div class="note" id="note"></div></div></div>
+<!-- Edit only this block. r = crank throw, L = rod length (model units); order = degrees of the 720-degree cycle at which each cylinder is at top of its power stroke, offset. -->
+<script type="application/json" id="page-data">
+{"title":"Four-stroke inline-4 running","sub":"Mechanism drawn from the crank angle: piston and rod follow real slider-crank geometry. Sample engine, not a real design.",
+ "r":0.3,"L":1.1,"x":[-1.5,-0.5,0.5,1.5],"off":[0,540,180,360],"firing":"1-3-4-2","maxRevPerSec":3,
+ "strokes":["Power","Exhaust","Intake","Compression"]}
+</script>
+<!--GLB:required-->
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),$=id=>document.getElementById(id),RAD=Math.PI/180;
+$('ttl').textContent=D.title;$('sub').textContent=D.sub;$('note').textContent='Firing order '+D.firing+'. One full cycle is 720 degrees of crank: each stroke lasts 180. Spark and combustion glow at the start of Power.';
+$('rows').innerHTML=D.x.map((_,i)=>`<tr><td>Cylinder ${i+1}</td><td><span class="pill p1" id="s${i}">-</span></td></tr>`).join('');
+let theta=0,paused=false,speed=30,orbit={a:.6,e:.35,r:11},auto=false,P={},lights=[],last=[],cutMats=[];
+const st=Stage($('stage'),{fallback:$('fb'),update(dt,t,reduced){if(!paused){theta=(theta+dt*speed*3.6*D.maxRevPerSec/3)%720;} pose(theta);if(auto)orbit.a+=dt*.1;cam();}});
+function cam(){const c=[0,1.3,0];st.cam.position.set(orbit.r*Math.cos(orbit.e)*Math.sin(orbit.a),c[1]+orbit.r*Math.sin(orbit.e),orbit.r*Math.cos(orbit.e)*Math.cos(orbit.a));st.cam.lookAt(c[0],c[1],c[2]);}
+function pose(th){$('ang').value=Math.floor(th);$('av').textContent=Math.floor(th)+' deg';
+ D.x.forEach((x,i)=>{const ph=(th+D.off[i])%720,a=ph*RAD,r=D.r,L=D.L,py=r*Math.cos(a),pz=r*Math.sin(a),yw=py+Math.sqrt(L*L-(r*Math.sin(a))**2);
+  const k=Math.floor(ph/180)%4,name=D.strokes[k],el=$('s'+i);if(last[i]!==k){el.textContent=name;el.className='pill p'+k;last[i]=k;}
+  if(!st.ok||!P.piston_1)return;const pi=P['piston_'+(i+1)],rd=P['conrod_'+(i+1)],cp=P['crank_pin_'+(i+1)],sp=P['spark_plug_'+(i+1)];
+  pi.position.set(x,yw+.05,0);cp.position.set(x,py,pz);rd.position.set(x,(py+yw)/2,pz/2);rd.rotation.set(Math.atan2(-pz,yw-py),0,0);
+  const lift=(a0,len)=>{const u=(ph-a0)/len;return u>0&&u<1?.2*Math.sin(Math.PI*u)**2:0;};
+  P['valve_'+(i+1)+'_2'].position.y=P['valve_'+(i+1)+'_2'].userData.y0-lift(160,220); // exhaust
+  P['valve_'+(i+1)+'_1'].position.y=P['valve_'+(i+1)+'_1'].userData.y0-lift(340,220); // intake
+  const burn=ph<140?Math.pow(1-ph/140,2):0,spark=ph<22?1-ph/22:0;lights[i].intensity=burn*14;sp.material.emissiveIntensity=spark*3;pi.material.emissiveIntensity=burn*.8;});}
+function setCut(on){[['block_1',.2],['head_1',.2],['valve_cover_1',.25],['oil_pan_1',.5]].forEach(([n,o])=>{const m=P[n].material;m.transparent=on;m.opacity=on?o:1;m.depthWrite=!on;m.needsUpdate=true;});st.draw();}
+if(st.ok){const bin=atob(JSON.parse($('glb').textContent).b64),buf=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+ new THREE.GLTFLoader().parse(buf.buffer,'',gltf=>{st.scene.add(gltf.scene);gltf.scene.traverse(o=>{if(!o.isMesh)return;o.material=o.material.clone();P[o.name]=o;o.userData.y0=o.position.y;});
+  D.x.forEach((x,i)=>{P['piston_'+(i+1)].material.emissive.setHex(0xff6a00);P['spark_plug_'+(i+1)].material.emissive.setHex(0xffaa33);const l=new THREE.PointLight(0xff8a3d,0,6,2);l.position.set(x,1.85,0);st.scene.add(l);lights.push(l);});
+  setCut($('cut').checked);pose(theta);st.draw();},e=>{$('note').textContent='Model failed to load: '+(e.message||e);});
+ $('cut').onchange=e=>P.block_1&&setCut(e.target.checked);
+ const cv=$('stage');let drag=null;cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointerup',()=>drag=null);
+ cv.addEventListener('pointermove',e=>{if(!drag)return;orbit.a-=(e.clientX-drag.x)*.01;orbit.e=Math.max(.02,Math.min(1.4,orbit.e+(e.clientY-drag.y)*.01));drag={x:e.clientX,y:e.clientY};cam();st.draw();});
+ cv.addEventListener('wheel',e=>{e.preventDefault();orbit.r=Math.max(5,Math.min(22,orbit.r*(e.deltaY<0?.93:1.08)));cam();st.draw();},{passive:false});}
+$('pp').onclick=()=>{paused=!paused;$('pp').textContent=paused?'Play':'Pause';};$('sp').oninput=e=>speed=+e.target.value;
+$('ang').oninput=e=>{theta=+e.target.value;paused=true;$('pp').textContent='Play';pose(theta);st.ok&&st.draw();};
+if(st.reduced){paused=true;$('pp').disabled=true;}
+window.__eng={pose:a=>{theta=a;pose(a);st.draw();},dist:a=>{const r=D.r,L=D.L,t=a*RAD,py=r*Math.cos(t),pz=r*Math.sin(t),yw=py+Math.sqrt(L*L-(r*Math.sin(t))**2);return Math.hypot(yw-py,pz);},parts:()=>Object.keys(P).length};
+</script>
+</body></html>
