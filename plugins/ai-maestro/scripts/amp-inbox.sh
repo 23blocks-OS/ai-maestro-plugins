@@ -158,6 +158,8 @@ while read -r msg_b64; do
 
     id=$(echo "$msg" | jq -r '.envelope.id')
     from=$(echo "$msg" | jq -r '.envelope.from')
+    # The provider's name for the sender (AMP 04 local.from_name), never one the sender wrote
+    from_name=$(echo "$msg" | jq -r '.local.from_name // empty')
     subject=$(echo "$msg" | jq -r '.envelope.subject')
     priority=$(echo "$msg" | jq -r '.envelope.priority')
     timestamp=$(echo "$msg" | jq -r '.envelope.timestamp')
@@ -188,7 +190,7 @@ while read -r msg_b64; do
     fi
 
     echo "${status_icon} ${priority_icon} [${id}]"
-    echo "   From: ${from}"
+    echo "   From: ${from_name:+${from_name} <}${from}${from_name:+>}"
     # Which of the agent's addresses it was sent to, when that is not the main one
     # (an agent registered in several tenants has one address in each).
     to_addr=$(echo "$msg" | jq -r '.envelope.to // empty')

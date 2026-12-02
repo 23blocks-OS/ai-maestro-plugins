@@ -158,6 +158,8 @@ fi
 # Human-readable output
 id=$(echo "$MESSAGE" | jq -r '.envelope.id')
 from=$(echo "$MESSAGE" | jq -r '.envelope.from')
+# The provider's name for the sender (AMP 04 local.from_name), never one the sender wrote
+from_name=$(echo "$MESSAGE" | jq -r '.local.from_name // empty')
 to=$(echo "$MESSAGE" | jq -r '.envelope.to')
 subject=$(echo "$MESSAGE" | jq -r '.envelope.subject')
 priority=$(echo "$MESSAGE" | jq -r '.envelope.priority')
@@ -180,7 +182,7 @@ echo "MESSAGE"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "ID:       ${id}"
-echo "From:     ${from}"
+echo "From:     ${from_name:+${from_name} <}${from}${from_name:+>}"
 echo "To:       ${to}"
 echo "Subject:  ${subject}"
 echo "Date:     ${ts_display}"
