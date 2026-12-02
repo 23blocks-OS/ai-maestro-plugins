@@ -3,6 +3,14 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.40] - 2026-12-02
+
+- **Senders by name.** `amp-inbox` and `amp-read` show `Name <address>` when the provider stored the sender's name in `local.from_name` (new optional field in AMP 04, agentmessaging/protocol#37; agentmessaging/claude-plugin#62). The name comes from the provider's directory, never from the sender. The AI Maestro hook's new-message notice uses the same name. An unknown sender still shows its address.
+
+## [1.19.39] - 2026-12-02
+
+- **`aimaestro-agent.sh delete --confirm --hard`** (agents CLI v1.0.10) deletes the agent for good instead of the default soft delete.
+
 ## [1.19.35] - 2026-11-30
 
 - `aimaestro-agent.sh plugin install` no longer aborts under macOS `/bin/bash` 3.2 when the plugin has no skill folder; it finishes and restarts the agent. From #93 by chronosox.
