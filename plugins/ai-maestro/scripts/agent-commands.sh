@@ -830,6 +830,7 @@ HELP
 
 cmd_update() {
     local agent="" task="" tags="" add_tag="" remove_tag="" model="" args="" agent_type="" cerebellum=""
+    local wake_on_message="" idle_hours=""
     local cred_kind="" cred_secret="" cred_base="" cred_model="" cred_dir="" cred_account="" cred_fallback=""
     local nl=$'\n'
 
@@ -859,6 +860,18 @@ cmd_update() {
             --cerebellum)
                 [[ $# -lt 2 ]] && { print_error "--cerebellum requires a value"; return 1; }
                 cerebellum="$2"; shift 2 ;;
+            --wake-on-message)
+                [[ $# -lt 2 ]] && { print_error "--wake-on-message requires on or off"; return 1; }
+                case "$2" in on) wake_on_message=true ;; off) wake_on_message=false ;; *) print_error "--wake-on-message must be on or off"; return 1 ;; esac
+                shift 2 ;;
+            --hibernate-after)
+                [[ $# -lt 2 ]] && { print_error "--hibernate-after requires hours (1-168) or off"; return 1; }
+                case "$2" in
+                    off|0) idle_hours=0 ;;
+                    *) [[ "$2" =~ ^[0-9]+$ ]] && (( 10#$2 >= 1 && 10#$2 <= 168 )) || { print_error "--hibernate-after must be 1 to 168 hours, or off"; return 1; }
+                       idle_hours=$((10#$2)) ;;
+                esac
+                shift 2 ;;
             --credential|--secret|--base-url|--cred-model|--dir|--account|--fallback)
                 [[ $# -lt 2 ]] && { print_error "$1 requires a value"; return 1; }
                 case "$1" in
@@ -879,6 +892,8 @@ Options:
   --remove-tag <tag>     Remove a tag (repeat the flag to remove several)
   --type <type>          Change the agent type: simple, lola or jarvis
   --cerebellum <when>    Jarvis only: when-used or always
+  --hibernate-after <h>  Hibernate the agent after it is idle this many hours (1-168), or off
+  --wake-on-message <on|off>  Start the agent when a message or a board instruction finds it asleep
 
 Model access (which account the agent uses; applied at its next wake):
   --credential <kind>    host-login | oauth-token | api-key | gateway | config-dir
@@ -920,6 +935,9 @@ HELP
     # The agent's type; the server checks the names (lib/agent-brain.mjs in AI Maestro)
     [[ -n "$agent_type$cerebellum" ]] && payload=$(echo "$payload" | jq --arg ty "$agent_type" --arg cb "$cerebellum" \
         '. + (if $ty == "" then {} else {type: $ty} end) + (if $cb == "" then {} else {brain: {cerebellum: $cb}} end)')
+    # Idle hibernation and wake (F073); the server merges preferences, so the others stay
+    [[ -n "$wake_on_message$idle_hours" ]] && payload=$(echo "$payload" | jq --arg w "$wake_on_message" --arg h "$idle_hours" \
+        '. + {preferences: ((if $w == "" then {} else {wakeOnMessage: ($w == "true")} end) + (if $h == "" then {} else {hibernateAfterIdleHours: ($h | tonumber)} end))}')
     # The server checks the profile (and refuses a value where a vault name belongs)
     [[ -n "$cred_kind" ]] && payload=$(echo "$payload" | jq --arg k "$cred_kind" --arg s "$cred_secret" --arg b "$cred_base" \
         --arg m "$cred_model" --arg d "$cred_dir" --arg a "$cred_account" --arg f "${cred_fallback:-}" \
