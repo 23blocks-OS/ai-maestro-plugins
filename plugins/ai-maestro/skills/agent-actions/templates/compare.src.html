@@ -1,0 +1,66 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Before and after</title>
+<style>:root{--bg:#fff;--fg:#1c1f26;--mut:#667085}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;max-width:860px}h1{font-size:20px;margin:0 0 10px}
+#stage{width:100%;height:340px;border-radius:10px;background:#0f1217;display:block}input{width:100%}.row{display:flex;justify-content:space-between;color:var(--mut);font-size:12px}#fb{display:none}</style></head><body>
+<h1 id="ttl"></h1><canvas id="stage"></canvas><div id="fb">3D is not available here.</div>
+<input id="sl" type="range" min="0" max="100" value="50" aria-label="Compare before and after"><div class="row"><span id="a"></span><span id="b"></span></div><p id="note"></p>
+<!-- Edit only this block: each side is a row of bars (value = height). -->
+<script type="application/json" id="page-data">
+{
+ "title": "Page weight before and after optimising",
+ "unit": "MB",
+ "before": {
+  "label": "Before",
+  "note": "Unminified scripts and full-size images.",
+  "bars": [
+   [
+    "HTML",
+    0.1
+   ],
+   [
+    "Scripts",
+    1.8
+   ],
+   [
+    "Images",
+    2.4
+   ]
+  ],
+  "color": "#f59e0b"
+ },
+ "after": {
+  "label": "After",
+  "note": "Minified, compressed scripts and resized images.",
+  "bars": [
+   [
+    "HTML",
+    0.1
+   ],
+   [
+    "Scripts",
+    0.4
+   ],
+   [
+    "Images",
+    0.6
+   ]
+  ],
+  "color": "#22c55e"
+ }
+}
+</script>
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),cv=document.getElementById('stage'),sl=document.getElementById('sl');
+document.getElementById('ttl').textContent=D.title;document.getElementById('a').textContent=D.before.label;document.getElementById('b').textContent=D.after.label;
+let paint=()=>{};const st=Stage(cv,{fallback:document.getElementById('fb'),still:true,draw:()=>paint()});
+function side(s,x0){const g=new THREE.Group(),mx=Math.max(...D.before.bars.concat(D.after.bars).map(b=>b[1]),.01);
+ s.bars.forEach((b,k)=>{const h=Math.max(b[1]/mx*4,.04),m=new THREE.Mesh(new THREE.BoxGeometry(.9,h,.9),new THREE.MeshStandardMaterial({color:s.color}));m.position.set(x0+k*1.3,h/2-2,0);g.add(m);});return g;}
+if(st.ok){const A=side(D.before,-6),B=side(D.after,1.6);st.scene.add(A,B);st.cam.position.set(0,1,11);st.cam.lookAt(0,0,0);
+ const r=st.renderer;r.setScissorTest(true);
+ paint=()=>{const w=cv.clientWidth,h=cv.clientHeight,x=sl.value/100*w;A.visible=true;B.visible=false;r.setScissor(0,0,x,h);r.setViewport(0,0,w,h);r.render(st.scene,st.cam);
+  A.visible=false;B.visible=true;r.setScissor(x,0,w-x,h);r.render(st.scene,st.cam);};
+ sl.oninput=paint;paint();}
+const upd=()=>document.getElementById('note').textContent=(sl.value>50?D.after:D.before).note;sl.addEventListener('input',upd);upd();
+</script></body></html>

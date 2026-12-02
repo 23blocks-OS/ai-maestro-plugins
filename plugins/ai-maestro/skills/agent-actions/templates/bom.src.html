@@ -1,0 +1,75 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Assembly and BOM</title>
+<style>
+:root{--bg:#fff;--fg:#1c1f26;--mut:#667085;--card:#f6f7f9;--line:#e3e6ea;--sel:#ffe9a8}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3;--card:#1d2026;--line:#2c3038;--sel:#5c4a10}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}h1{font-size:20px;margin:0 0 2px}.sub{color:var(--mut);font-size:12px}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;margin-top:12px}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+#stage{width:100%;height:420px;border-radius:10px;background:#0f1217;display:block;cursor:grab;touch-action:none}
+.bar{display:flex;gap:10px;align-items:center;margin-top:8px;color:var(--mut);font-size:12px}.bar input{flex:1}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600}td.n,th.n{text-align:right}
+tbody tr{cursor:pointer}tbody tr.sel{background:var(--sel)}tbody tr:hover{background:var(--card)}tfoot td{font-weight:600}.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+#fb{display:none;color:var(--mut)}#info{margin-top:8px;padding:8px 10px;background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:20px}.chk{color:var(--mut);font-size:12px;margin-top:6px}
+</style></head><body>
+<h1 id="ttl"></h1><div class="sub" id="sub"></div>
+<div class="grid"><div><canvas id="stage"></canvas><div id="fb">3D is not available here; the bill of materials still works.</div>
+<div class="bar"><span>Assembled</span><input id="ex" type="range" min="0" max="100" value="0" aria-label="Exploded view"><span>Exploded</span><button id="rs">Reset view</button></div>
+<div id="info">Click a part or a row. Drag to rotate, wheel to zoom.</div></div>
+<div><table><thead><tr><th>Part</th><th class="n">Qty</th><th>Material</th><th class="n">kg</th></tr></thead><tbody id="rows"></tbody><tfoot><tr><td>Total</td><td class="n" id="tq"></td><td></td><td class="n" id="tm"></td></tr></tfoot></table>
+<div class="chk" id="chk"></div></div></div>
+<!-- Edit only this block. Part names in the model are <group>_<n>; groups below match them. dy = how far the group moves when exploded. -->
+<script type="application/json" id="page-data">
+{"title":"Inline-4 engine: assembly and bill of materials","sub":"Sample data: part numbers, materials and masses are illustrative, not engineering values.",
+ "groups":[
+  {"id":"valve_cover","name":"Valve cover","pn":"EN-100","qty":1,"mat":"Aluminium, painted","kg":0.9,"dy":2.4,"color":"#c0200f"},
+  {"id":"spark_plug","name":"Spark plug","pn":"EN-210","qty":4,"mat":"Steel, iridium tip","kg":0.05,"dy":3.2,"color":"#e6c34c"},
+  {"id":"camshaft","name":"Camshaft","pn":"EN-120","qty":1,"mat":"Forged steel","kg":3.1,"dy":1.7,"color":"#8d9099"},
+  {"id":"head","name":"Cylinder head","pn":"EN-130","qty":1,"mat":"Aluminium","kg":11.5,"dy":1.1,"color":"#c4c8cf"},
+  {"id":"intake_manifold","name":"Intake manifold","pn":"EN-140","qty":1,"mat":"Aluminium","kg":2.4,"dy":1.4,"color":"#c4c8cf","dz":-1.2},
+  {"id":"valve","name":"Valve","pn":"EN-150","qty":8,"mat":"Aluminium alloy","kg":0.07,"dy":1.8,"color":"#d9dce1"},
+  {"id":"block","name":"Engine block","pn":"EN-200","qty":1,"mat":"Cast iron","kg":24,"dy":0,"color":"#5a6b85"},
+  {"id":"piston","name":"Piston","pn":"EN-300","qty":4,"mat":"Forged aluminium","kg":0.4,"dy":0.7,"color":"#cc8033"},
+  {"id":"conrod","name":"Connecting rod","pn":"EN-310","qty":4,"mat":"Forged steel","kg":0.6,"dy":-0.1,"color":"#8d9099"},
+  {"id":"crankshaft","name":"Crankshaft","pn":"EN-320","qty":1,"mat":"Forged steel","kg":13,"dy":-0.9,"color":"#8d9099"},
+  {"id":"crank_pin","name":"Crank pin","pn":"EN-321","qty":4,"mat":"Forged steel","kg":0.3,"dy":-0.9,"color":"#8d9099"},
+  {"id":"oil_pan","name":"Oil pan","pn":"EN-400","qty":1,"mat":"Stamped steel","kg":2.2,"dy":-2.0,"color":"#2a2a2e"}]}
+</script>
+<!--GLB:required-->
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+document.getElementById('ttl').textContent=D.title;document.getElementById('sub').textContent=D.sub;
+const G={};D.groups.forEach(g=>G[g.id]=g);let sel=null;const info=document.getElementById('info');
+const tb=document.getElementById('rows');
+tb.innerHTML=D.groups.map(g=>`<tr data-g="${E(g.id)}"><td><span class="sw" style="background:${E(g.color)}"></span>${E(g.name)}<div class="sub">${E(g.pn)}</div></td><td class="n">${g.qty}</td><td>${E(g.mat)}</td><td class="n">${(g.qty*g.kg).toFixed(1)}</td></tr>`).join('');
+document.getElementById('tq').textContent=D.groups.reduce((a,g)=>a+g.qty,0);document.getElementById('tm').textContent=D.groups.reduce((a,g)=>a+g.qty*g.kg,0).toFixed(1);
+let model=null,pivot=null,parts=[],ex=0,exT=0,rotY=-.6,rotX=.35,zoom=1,auto=true;
+function apply(){if(!pivot)return;pivot.rotation.set(rotX,rotY,0);pivot.scale.setScalar(zoom*(1.2-.5*ex));}
+function highlight(){parts.forEach(p=>{const on=p.g===sel;p.m.material.emissive.setHex(on?0x886600:0);p.m.material.emissiveIntensity=on?.9:0;});
+ tb.querySelectorAll('tr').forEach(r=>r.classList.toggle('sel',r.dataset.g===sel));
+ const g=G[sel];info.textContent=g?`${g.name} (${g.pn}): ${g.qty} x ${g.kg} kg, ${g.mat}`:'Click a part or a row. Drag to rotate, wheel to zoom.';}
+function pick(g){sel=sel===g?null:g;highlight();st.ok&&st.draw();try{maestro.send('select','part',{group:sel})}catch(e){}}
+tb.onclick=e=>{const r=e.target.closest('tr');if(r)pick(r.dataset.g);};
+const cv=document.getElementById('stage');
+const st=Stage(cv,{fallback:document.getElementById('fb'),update(dt,t,reduced){
+ ex+=(exT-ex)*Math.min(1,dt*6);parts.forEach(p=>{const g=G[p.g];p.m.position.set(p.o.x,p.o.y+0,p.o.z);p.m.position.y+=ex*(g.dy||0);p.m.position.z+=ex*(g.dz||0);});
+ if(auto)rotY+=dt*.25;apply();}});
+function setEx(v){exT=v;if(st.reduced||!st.ok){ex=v;st.ok&&(parts.forEach(p=>{const g=G[p.g];p.m.position.set(p.o.x,p.o.y+ex*(g.dy||0),p.o.z+ex*(g.dz||0));}),apply(),st.draw());}}
+document.getElementById('ex').oninput=e=>setEx(e.target.value/100);
+if(st.ok){const gl=document.getElementById('glb');
+ const bin=atob(JSON.parse(gl.textContent).b64),buf=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+ new THREE.GLTFLoader().parse(buf.buffer,'',gltf=>{model=gltf.scene;const found={};
+  model.traverse(o=>{if(!o.isMesh)return;const g=o.name.replace(/_\d+(_\d+)?$/,'');if(!G[g])return;o.material=o.material.clone();
+   if(G[g].id!=='block'){o.material.transparent=false;}parts.push({m:o,g,o:o.position.clone()});found[g]=(found[g]||0)+1;});
+  // Blender is Z-up; glTF export made it Y-up, so "up" for the explode is +Y already.
+  const box=new THREE.Box3().setFromObject(model),c=box.getCenter(new THREE.Vector3());model.position.sub(c);
+  pivot=new THREE.Group();pivot.add(model);st.scene.add(pivot);st.cam.position.set(0,1.2,11);st.cam.lookAt(0,0,0);apply();st.draw();
+  const bad=D.groups.filter(g=>(found[g.id]||0)!==g.qty);
+  document.getElementById('chk').textContent=bad.length?'Check: BOM and model disagree for '+bad.map(g=>g.name+' (BOM '+g.qty+', model '+(found[g.id]||0)+')').join('; '):'Check: every BOM quantity matches the parts found in the 3D model ('+parts.length+' parts).';
+  },e=>{info.textContent='Model failed to load: '+(e.message||e);});
+ let drag=null,moved=0;cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};moved=0;auto=false;cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing';});
+ cv.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;moved+=Math.abs(dx)+Math.abs(dy);drag={x:e.clientX,y:e.clientY};rotY+=dx*.01;rotX=Math.max(-1.2,Math.min(1.2,rotX+dy*.01));apply();st.draw();});
+ cv.addEventListener('pointerup',e=>{cv.style.cursor='grab';drag=null;if(moved<5){const r=cv.getBoundingClientRect(),ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height*2-1)),st.cam);
+  const h=ray.intersectObjects(parts.map(p=>p.m),false).find(x=>x.object.material.opacity>.9||G[parts.find(p=>p.m===x.object).g].id!=='block');if(h)pick(parts.find(p=>p.m===h.object).g);}});
+ cv.addEventListener('wheel',e=>{e.preventDefault();zoom=Math.max(.5,Math.min(2.5,zoom*(e.deltaY<0?1.08:.93)));apply();st.draw();},{passive:false});
+ document.getElementById('rs').onclick=()=>{rotY=-.6;rotX=.35;zoom=1;auto=true;apply();st.draw();};}
+</script></body></html>

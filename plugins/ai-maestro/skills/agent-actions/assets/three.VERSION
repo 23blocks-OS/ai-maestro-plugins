@@ -1,0 +1,1 @@
+three.js r158 (MIT) + GLTFLoader, bundled with esbuild into one global-THREE script (assets/three-gltf.min.js). Rebuild: see references/3d-pages.md. No Draco/Meshopt decoders.

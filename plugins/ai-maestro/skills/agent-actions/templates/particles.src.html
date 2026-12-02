@@ -1,0 +1,57 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Three bodies</title>
+<style>:root{--bg:#fff;--fg:#1c1f26;--mut:#667085;--card:#f6f7f9;--line:#e3e6ea}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3;--card:#1d2026;--line:#2c3038}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;max-width:900px}h1{font-size:20px;margin:0 0 2px}.sub{color:var(--mut);font-size:12px}
+#stage{width:100%;height:460px;border-radius:10px;background:#07090d;display:block;margin-top:10px;cursor:grab;touch-action:none}
+.bar{display:flex;gap:12px;align-items:center;margin-top:8px;flex-wrap:wrap}button,select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit}
+label{color:var(--mut);font-size:12px;display:flex;gap:6px;align-items:center}.stat{margin-top:8px;padding:8px 10px;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--mut)}#fb{display:none;color:var(--mut)}</style></head><body>
+<h1>Three bodies, one force</h1><div class="sub" id="sub"></div><canvas id="stage"></canvas><div id="fb">3D is not available here.</div>
+<div class="bar"><select id="pre" aria-label="Starting setup"></select><button id="pp">Pause</button><button id="rs">Reset</button>
+<label>Speed <input id="sp" type="range" min="1" max="40" value="10"></label><label><input id="tr" type="checkbox" checked> Trails</label></div>
+<div class="bar" id="ms"></div><div class="stat" id="stat"></div>
+<!-- Edit only this block. G=1. Each body: mass m, position p [x,y,z], velocity v [x,y,z]. Numbers need a leading 0. -->
+<script type="application/json" id="page-data">
+{"sub":"Newtonian gravity between all three pairs, integrated with a symplectic leapfrog step. Total energy should stay almost constant: the drift readout is the accuracy check.",
+ "presets":[
+  {"name":"Figure-eight (stable)","note":"Three equal masses chase each other along one figure-eight path (Chenciner and Montgomery, 2000). Change a mass and watch it fall apart.",
+   "bodies":[{"m":1,"p":[-0.97000436,0.24308753,0],"v":[0.46620369,0.43236573,0]},{"m":1,"p":[0.97000436,-0.24308753,0],"v":[0.46620369,0.43236573,0]},{"m":1,"p":[0,0,0],"v":[-0.93240737,-0.86473146,0]}]},
+  {"name":"Chaotic","note":"Same rules, slightly different start. Tiny changes give very different paths; a body may be thrown out.",
+   "bodies":[{"m":1,"p":[-1,0,0],"v":[0,-0.35,0.05]},{"m":1,"p":[1,0,0],"v":[0,0.35,-0.05]},{"m":1,"p":[0,0.6,0.3],"v":[0.25,0,0]}]},
+  {"name":"Sun and two planets","note":"One heavy body and two light ones: nearly regular orbits, with small pulls between the planets.",
+   "bodies":[{"m":10,"p":[0,0,0],"v":[0,-0.0476,0]},{"m":0.3,"p":[2,0,0],"v":[0,2.236,0]},{"m":0.1,"p":[-3.3,0,0],"v":[0,-1.74,0]}]}]}
+</script>
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),$=id=>document.getElementById(id);
+$('sub').textContent=D.sub;const pre=$('pre');D.presets.forEach((p,i)=>pre.add(new Option(p.name,i)));
+const COL=[0x5aa2ff,0xff7a59,0x6ee7a5],TRAIL=500,DT=0.001,EPS=0.02;
+let B=[],trails=[],E0=0,t=0,paused=false,speed=10,orbit={a:.5,e:.8,r:4.5},auto=false,meshes=[],lines=[];
+const st=Stage($('stage'),{fallback:$('fb'),update(dt,tt,reduced){
+ if(!paused){const n=Math.min(80,Math.round(speed*dt/DT));for(let i=0;i<n;i++)step();t+=n*DT;}
+ sync();if(auto)orbit.a+=dt*.1;cam();}});
+function acc(){const a=B.map(()=>[0,0,0]);for(let i=0;i<3;i++)for(let j=i+1;j<3;j++){const d=[0,1,2].map(k=>B[j].p[k]-B[i].p[k]),r2=d[0]*d[0]+d[1]*d[1]+d[2]*d[2]+EPS*EPS,inv=1/(r2*Math.sqrt(r2));
+ for(let k=0;k<3;k++){a[i][k]+=B[j].m*d[k]*inv;a[j][k]-=B[i].m*d[k]*inv;}}return a;}
+function step(){let a=acc();B.forEach((b,i)=>{for(let k=0;k<3;k++){b.v[k]+=a[i][k]*DT/2;b.p[k]+=b.v[k]*DT;}});a=acc();B.forEach((b,i)=>{for(let k=0;k<3;k++)b.v[k]+=a[i][k]*DT/2;});}
+function energy(){let e=0;B.forEach(b=>e+=.5*b.m*(b.v[0]**2+b.v[1]**2+b.v[2]**2));for(let i=0;i<3;i++)for(let j=i+1;j<3;j++){const d=[0,1,2].map(k=>B[j].p[k]-B[i].p[k]);e-=B[i].m*B[j].m/Math.sqrt(d[0]**2+d[1]**2+d[2]**2+EPS*EPS);}return e;}
+function load(i){const P=D.presets[i];B=P.bodies.map(b=>({m:b.m,p:b.p.slice(),v:b.v.slice()}));trails=B.map(()=>[]);t=0;E0=energy();$('stat').dataset.note=P.note;buildMass();}
+function buildMass(){$('ms').innerHTML='';B.forEach((b,i)=>{const l=document.createElement('label');l.innerHTML=`Mass ${i+1} <input type="range" min="0.1" max="12" step="0.1" value="${b.m}"> <span>${b.m}</span>`;
+ l.querySelector('input').oninput=e=>{b.m=+e.target.value;l.querySelector('span').textContent=b.m;E0=energy();t=0;if(meshes[i])meshes[i].scale.setScalar(Math.cbrt(b.m));};$('ms').appendChild(l);});}
+function sync(){if(!st.ok)return;const showT=$('tr').checked;B.forEach((b,i)=>{const m=meshes[i];m.position.set(b.p[0],b.p[2],b.p[1]);m.scale.setScalar(Math.cbrt(b.m));
+ const tr=trails[i];tr.push(b.p[0],b.p[2],b.p[1]);if(tr.length>TRAIL*3)tr.splice(0,3);const L=lines[i],pos=L.geometry.attributes.position.array,col=L.geometry.attributes.color.array,n=tr.length/3;
+ for(let k=0;k<n;k++){pos[k*3]=tr[k*3];pos[k*3+1]=tr[k*3+1];pos[k*3+2]=tr[k*3+2];const f=0.15+0.85*(k/n),c=new THREE.Color(COL[i]);col[k*3]=c.r*f;col[k*3+1]=c.g*f;col[k*3+2]=c.b*f;}
+ L.geometry.setDrawRange(0,showT?n:0);L.geometry.attributes.position.needsUpdate=true;L.geometry.attributes.color.needsUpdate=true;});
+ const e=energy(),drift=Math.abs((e-E0)/E0)*100,far=Math.max(...B.map(b=>Math.hypot(b.p[0],b.p[1],b.p[2])));
+ $('stat').textContent=D.presets[pre.value].note+'  |  time '+t.toFixed(1)+'  |  energy drift '+drift.toFixed(4)+'%'+(far>15?'  |  a body has left the system':'');}
+function cam(){st.cam.position.set(orbit.r*Math.cos(orbit.e)*Math.sin(orbit.a),orbit.r*Math.sin(orbit.e),orbit.r*Math.cos(orbit.e)*Math.cos(orbit.a));st.cam.lookAt(0,0,0);}
+if(st.ok){for(let i=0;i<3;i++){const m=new THREE.Mesh(new THREE.SphereGeometry(.1,24,16),new THREE.MeshStandardMaterial({color:COL[i],emissive:COL[i],emissiveIntensity:.6}));st.scene.add(m);meshes.push(m);
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(TRAIL*3),3));g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(TRAIL*3),3));
+ const L=new THREE.Line(g,new THREE.LineBasicMaterial({vertexColors:true}));L.frustumCulled=false;st.scene.add(L);lines.push(L);}}
+load(0);cam();sync();st.ok&&st.draw();
+pre.onchange=()=>{load(+pre.value);try{maestro.send('select','preset',{name:D.presets[pre.value].name})}catch(e){}};$('rs').onclick=()=>{load(+pre.value);};
+$('pp').onclick=()=>{paused=!paused;$('pp').textContent=paused?'Play':'Pause';};$('sp').oninput=e=>speed=+e.target.value;
+if(st.reduced){paused=true;$('pp').disabled=true;$('stat').textContent='Animation is off because reduced motion is on.';}
+if(st.ok){const cv=$('stage');let drag=null;cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointerup',()=>drag=null);
+ cv.addEventListener('pointermove',e=>{if(!drag)return;orbit.a-=(e.clientX-drag.x)*.01;orbit.e=Math.max(.05,Math.min(1.5,orbit.e+(e.clientY-drag.y)*.01));drag={x:e.clientX,y:e.clientY};cam();st.draw();});
+ cv.addEventListener('wheel',e=>{e.preventDefault();orbit.r=Math.max(2,Math.min(30,orbit.r*(e.deltaY<0?.93:1.08)));cam();st.draw();},{passive:false});}
+window.__sim={bodies:()=>B.map(b=>b.p.slice()),t:()=>t};
+</script></body></html>

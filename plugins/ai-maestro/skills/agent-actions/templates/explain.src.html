@@ -1,0 +1,179 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Explain</title>
+<style>
+:root{--bg:#fff;--fg:#1c1f26;--mut:#667085;--card:#f6f7f9;--line:#e3e6ea}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3;--card:#1d2026;--line:#2c3038}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;max-width:860px}
+h1{font-size:20px;margin:0 0 10px}#wrap{position:relative}#stage{width:100%;height:340px;border-radius:10px;background:#0f1217;display:block}
+.lb{position:absolute;transform:translate(-50%,-150%);font-size:12px;color:#e8eaee;background:#0008;padding:2px 7px;border-radius:5px;pointer-events:none;white-space:nowrap}
+#cap{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-top:10px}#cap b{display:block;margin-bottom:2px}
+.nav{margin-top:10px;display:flex;gap:8px;align-items:center}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 14px;cursor:pointer}
+#fb{display:none}</style></head><body>
+<h1 id="ttl"></h1><div id="wrap"><canvas id="stage"></canvas></div><div id="fb" class="sub">3D is not available here; the steps below still explain it.</div>
+<div id="cap"></div><div class="nav"><button id="prev">Back</button><button id="next">Next</button><span id="pos" style="color:var(--mut)"></span></div>
+<!-- Edit only this block: nodes (3D position, colour), edges, steps (what to focus, camera, words). -->
+<script type="application/json" id="page-data">
+{
+ "title": "How a web request travels",
+ "nodes": [
+  {
+   "id": "browser",
+   "label": "Browser",
+   "pos": [
+    -4.5,
+    0,
+    0
+   ],
+   "color": "#3b6fe0"
+  },
+  {
+   "id": "lb",
+   "label": "Load balancer",
+   "pos": [
+    -1.5,
+    0,
+    0
+   ],
+   "color": "#a78bfa"
+  },
+  {
+   "id": "app",
+   "label": "App server",
+   "pos": [
+    1.5,
+    0,
+    0
+   ],
+   "color": "#22c55e"
+  },
+  {
+   "id": "db",
+   "label": "Database",
+   "pos": [
+    4.2,
+    1.6,
+    0
+   ],
+   "color": "#f59e0b"
+  },
+  {
+   "id": "cache",
+   "label": "Cache",
+   "pos": [
+    4.2,
+    -1.6,
+    0
+   ],
+   "color": "#ec4899"
+  }
+ ],
+ "edges": [
+  [
+   "browser",
+   "lb"
+  ],
+  [
+   "lb",
+   "app"
+  ],
+  [
+   "app",
+   "db"
+  ],
+  [
+   "app",
+   "cache"
+  ]
+ ],
+ "steps": [
+  {
+   "title": "1. You press Enter",
+   "text": "The browser looks up the address and opens a secure connection.",
+   "focus": [
+    "browser"
+   ],
+   "edges": [],
+   "cam": [
+    0,
+    0,
+    10
+   ]
+  },
+  {
+   "title": "2. The load balancer picks a server",
+   "text": "It spreads requests over several identical app servers so no single one is overloaded.",
+   "focus": [
+    "browser",
+    "lb"
+   ],
+   "edges": [
+    0
+   ],
+   "cam": [
+    -3,
+    0,
+    8
+   ]
+  },
+  {
+   "title": "3. The app server does the work",
+   "text": "It checks who you are and decides what data the page needs.",
+   "focus": [
+    "lb",
+    "app"
+   ],
+   "edges": [
+    1
+   ],
+   "cam": [
+    0,
+    1,
+    8
+   ]
+  },
+  {
+   "title": "4. Cache first, then database",
+   "text": "Fast answers come from the cache. Anything missing is read from the database, then stored in the cache for next time.",
+   "focus": [
+    "app",
+    "db",
+    "cache"
+   ],
+   "edges": [
+    2,
+    3
+   ],
+   "cam": [
+    2,
+    0,
+    8
+   ]
+  }
+ ]
+}
+</script>
+<!--THREE-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent),E=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+document.getElementById('ttl').textContent=D.title;let i=0;
+const cv=document.getElementById('stage'),wrap=document.getElementById('wrap'),V=THREE.Vector3;
+const byId={},labels={},meshes={};let edgeLines=[],dots=[],camGoal=new V(0,0,9),camLook=new V(0,0,0);
+const st=Stage(cv,{fallback:document.getElementById('fb'),update(dt,t,reduced){
+  st.cam.position.lerp(camGoal,Math.min(1,dt*4));st.cam.lookAt(camLook);
+  dots.forEach(d=>{d.p=(d.p+dt*.5)%1;d.m.position.lerpVectors(d.a,d.b,d.p);d.m.visible=d.on;});project();}});
+function project(){if(!st.ok)return;D.nodes.forEach(n=>{const v=new V(...n.pos).project(st.cam),l=labels[n.id];l.style.left=((v.x+1)/2*cv.clientWidth)+'px';l.style.top=((1-v.y)/2*cv.clientHeight)+'px';});}
+if(st.ok){D.nodes.forEach(n=>{byId[n.id]=n;const m=new THREE.Mesh(new THREE.SphereGeometry(.45,32,24),new THREE.MeshStandardMaterial({color:n.color,emissive:n.color,emissiveIntensity:.1}));
+  m.position.set(...n.pos);st.scene.add(m);meshes[n.id]=m;const l=document.createElement('div');l.className='lb';l.textContent=n.label;wrap.appendChild(l);labels[n.id]=l;});
+ D.edges.forEach(([a,b],k)=>{const A=new V(...byId[a].pos),B=new V(...byId[b].pos);
+  const ln=new THREE.Line(new THREE.BufferGeometry().setFromPoints([A,B]),new THREE.LineBasicMaterial({color:0x667085}));st.scene.add(ln);edgeLines.push(ln);
+  for(let j=0;j<4;j++){const m=new THREE.Mesh(new THREE.SphereGeometry(.09,12,8),new THREE.MeshBasicMaterial({color:0xffffff}));m.visible=false;st.scene.add(m);dots.push({m,a:A,b:B,p:j/4,edge:k,on:false});}});}
+function show(){const s=D.steps[i];
+ document.getElementById('cap').innerHTML='<b>'+E(s.title)+'</b>'+E(s.text);document.getElementById('pos').textContent=(i+1)+' / '+D.steps.length;
+ if(st.ok){camGoal=new V(...s.cam);camLook=new V(-1,0,0);
+  D.nodes.forEach(n=>{const on=s.focus.includes(n.id);meshes[n.id].scale.setScalar(on?1.25:.8);meshes[n.id].material.emissiveIntensity=on?.7:.05;labels[n.id].style.opacity=on?1:.45;});
+  edgeLines.forEach((l,k)=>l.material.color.set(s.edges.includes(k)?0xffffff:0x3a4150));dots.forEach(d=>d.on=s.edges.includes(d.edge)&&!st.reduced);
+  if(st.reduced){st.cam.position.copy(camGoal);st.cam.lookAt(camLook);project();st.draw();}}
+ try{maestro.send('select','step',{step:i+1})}catch(e){}}
+document.getElementById('next').onclick=()=>{i=Math.min(i+1,D.steps.length-1);show()};document.getElementById('prev').onclick=()=>{i=Math.max(i-1,0);show()};
+addEventListener('keydown',e=>{if(e.key==='ArrowRight')document.getElementById('next').click();if(e.key==='ArrowLeft')document.getElementById('prev').click();});
+show();
+</script></body></html>

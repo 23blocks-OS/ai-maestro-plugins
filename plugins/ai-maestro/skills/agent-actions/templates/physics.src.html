@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Physics</title>
+<style>:root{--bg:#fff;--fg:#1c1f26;--mut:#667085;--card:#f6f7f9;--line:#e3e6ea}@media(prefers-color-scheme:dark){:root{--bg:#14161a;--fg:#e8eaee;--mut:#98a2b3;--card:#1d2026;--line:#2c3038}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;max-width:900px}h1{font-size:20px;margin:0 0 2px}.sub{color:var(--mut);font-size:12px}
+#stage{width:100%;height:440px;border-radius:10px;background:#0f1217;display:block;margin-top:10px;cursor:grab;touch-action:none}
+.bar{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 14px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}#fb{display:none;color:var(--mut)}</style></head><body>
+<h1 id="ttl"></h1><div class="sub" id="sub"></div><canvas id="stage"></canvas><div id="fb">3D is not available here.</div>
+<div class="bar"><button id="b1">Scatter</button><button id="b2">Reassemble</button><label class="sub">Gravity <input id="gr" type="range" min="2" max="25" value="10"></label><span class="sub" id="st"></span></div>
+<!-- Edit only this block. mass is kg per part in a group; groups are the model's part names without the _<n> suffix. -->
+<script type="application/json" id="page-data">
+{"title":"Engine teardown: drop the parts","sub":"Rigid-body physics (cannon-es). Each part is a box with its real size and mass. Drag to look around.",
+ "mass":{"block":24,"oil_pan":2.2,"crankshaft":13,"crank_pin":0.3,"conrod":0.6,"piston":0.4,"spark_plug":0.05,"valve":0.07,"head":11.5,"valve_cover":0.9,"camshaft":3.1,"intake_manifold":2.4}}
+</script>
+<!--GLB:required-->
+<!--THREE-->
+<!--PHYSICS-->
+<!--KIT-->
+<script>
+const D=JSON.parse(document.getElementById('page-data').textContent);document.getElementById('ttl').textContent=D.title;document.getElementById('sub').textContent=D.sub;
+const cv=document.getElementById('stage'),stEl=document.getElementById('st'),b1=document.getElementById('b1'),b2=document.getElementById('b2');
+let parts=[],world=null,mode='rest',tMode=0,center=new THREE.Vector3(),floorY=0,orbit={a:.7,e:.5,r:17},auto=true;
+const st=Stage(cv,{fallback:document.getElementById('fb'),update(dt,t,reduced){
+ if(auto)orbit.a+=dt*.12;cam();
+ if(mode==='sim'){tMode+=dt;if(tMode>.5&&!world._pp){world._pp=true;parts.forEach(p=>{p.b.collisionFilterMask=-1;});}
+  world.step(1/60,dt,3);let moving=0;parts.forEach(p=>{p.m.position.copy(p.b.position);p.m.quaternion.copy(p.b.quaternion);if(p.b.sleepState!==CANNON.Body.SLEEPING)moving++;});
+  stEl.textContent=moving?moving+' parts moving':'all parts at rest';}
+ else if(mode==='return'){tMode+=dt;const k=Math.min(1,tMode/1.0),e=k*k*(3-2*k);parts.forEach(p=>{p.m.position.lerpVectors(p.from,p.p0,e);p.m.quaternion.slerpQuaternions(p.fromQ,p.q0,e);});if(k>=1){mode='rest';stEl.textContent='assembled';b1.disabled=false;}}}});
+function cam(){st.cam.position.set(center.x+orbit.r*Math.cos(orbit.e)*Math.sin(orbit.a),center.y+orbit.r*Math.sin(orbit.e),center.z+orbit.r*Math.cos(orbit.e)*Math.cos(orbit.a));st.cam.lookAt(center);}
+if(st.ok){const G=document.getElementById('glb'),bin=atob(JSON.parse(G.textContent).b64),buf=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
+ new THREE.GLTFLoader().parse(buf.buffer,'',gltf=>{const model=gltf.scene;st.scene.add(model);model.updateMatrixWorld(true);
+  model.traverse(o=>{if(!o.isMesh)return;const g=o.name.replace(/_\d+(_\d+)?$/,'');o.geometry.computeBoundingBox();const s=new THREE.Vector3();o.geometry.boundingBox.getSize(s).multiply(o.scale);
+   parts.push({m:o,g,half:s.multiplyScalar(.5),p0:o.position.clone(),q0:o.quaternion.clone()});});
+  const box=new THREE.Box3().setFromObject(model);box.getCenter(center);floorY=box.min.y-.25;center.y=floorY+1.2;
+  const fl=new THREE.Mesh(new THREE.CircleGeometry(9,48),new THREE.MeshStandardMaterial({color:0x1a1f29,roughness:.9}));fl.rotation.x=-Math.PI/2;fl.position.y=floorY;st.scene.add(fl);
+  stEl.textContent=parts.length+' parts, assembled';st.draw();},e=>{stEl.textContent='Model failed to load: '+(e.message||e);});
+ function build(){world=new CANNON.World({gravity:new CANNON.Vec3(0,-document.getElementById('gr').value,0)});world.allowSleep=true;world.broadphase=new CANNON.SAPBroadphase(world);
+  const mat=new CANNON.Material('m');world.addContactMaterial(new CANNON.ContactMaterial(mat,mat,{friction:.5,restitution:.25}));
+  const fb=new CANNON.Body({mass:0,shape:new CANNON.Plane(),material:mat,collisionFilterGroup:1,collisionFilterMask:-1});fb.quaternion.setFromEuler(-Math.PI/2,0,0);fb.position.set(0,floorY,0);world.addBody(fb);
+  parts.forEach(p=>{const b=new CANNON.Body({mass:D.mass[p.g]||1,shape:new CANNON.Box(new CANNON.Vec3(p.half.x,p.half.y,p.half.z)),material:mat,collisionFilterGroup:2,collisionFilterMask:1,sleepSpeedLimit:.3,sleepTimeLimit:.4,linearDamping:.15,angularDamping:.35});
+   b.position.copy(p.p0);b.quaternion.copy(p.q0);const d=p.p0.clone().sub(center);d.y+=.6;d.normalize().multiplyScalar(1.5+Math.random()*2.5);b.velocity.set(d.x,d.y+1.5,d.z);b.angularVelocity.set((Math.random()-.5)*8,(Math.random()-.5)*8,(Math.random()-.5)*8);world.addBody(b);p.b=b;});}
+ b1.onclick=()=>{if(mode==='sim'||!parts.length)return;build();mode='sim';tMode=0;b2.disabled=false;
+  if(st.reduced){for(let i=0;i<900;i++){if(i===30)parts.forEach(p=>{p.b.collisionFilterMask=-1;});world.step(1/60);}world._pp=true;parts.forEach(p=>{p.m.position.copy(p.b.position);p.m.quaternion.copy(p.b.quaternion);});stEl.textContent='scattered (reduced motion: end state only)';st.draw();}
+ try{maestro.send('click','scatter',{parts:parts.length})}catch(e){}};
+ b2.onclick=()=>{if(mode!=='sim')return;if(st.reduced){parts.forEach(p=>{p.m.position.copy(p.p0);p.m.quaternion.copy(p.q0);});mode='rest';stEl.textContent='assembled';st.draw();return;}mode='return';tMode=0;b1.disabled=true;parts.forEach(p=>{p.from=p.m.position.clone();p.fromQ=p.m.quaternion.clone();});stEl.textContent='reassembling';};
+ document.getElementById('gr').oninput=e=>{if(world)world.gravity.set(0,-e.target.value,0);};
+ let drag=null;cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY};auto=false;cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointerup',()=>drag=null);
+ cv.addEventListener('pointermove',e=>{if(!drag)return;orbit.a-=(e.clientX-drag.x)*.01;orbit.e=Math.max(.05,Math.min(1.4,orbit.e+(e.clientY-drag.y)*.01));drag={x:e.clientX,y:e.clientY};cam();st.draw();});
+ cv.addEventListener('wheel',e=>{e.preventDefault();orbit.r=Math.max(5,Math.min(26,orbit.r*(e.deltaY<0?.93:1.08)));cam();st.draw();},{passive:false});
+ window.__phys={parts:()=>parts.length,mode:()=>mode};}
+</script></body></html>

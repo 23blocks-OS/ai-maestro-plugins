@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.41] - 2026-12-02
+
+- **agent-actions skill 1.5.0: 3D pages.** Opt-in explainers, presentations and simulations built with three.js and cannon-es physics. Each page is self-contained, because a canvas page cannot load a CDN. The skill also covers a Blender pipeline for models and stills. See the skill's `references/3d-pages.md` (agentmessaging/agent-actions#6).
+
 ## [1.19.40] - 2026-12-02
 
 - **Senders by name.** `amp-inbox` and `amp-read` show `Name <address>` when the provider stored the sender's name in `local.from_name` (new optional field in AMP 04, agentmessaging/protocol#37; agentmessaging/claude-plugin#62). The name comes from the provider's directory, never from the sender. The AI Maestro hook's new-message notice uses the same name. An unknown sender still shows its address.
