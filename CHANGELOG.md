@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.42] - 2026-12-02
+
+- **Idle agents from the CLI (F073).** `aimaestro-agent.sh update <agent> --hibernate-after <hours>|off` hibernates an idle Claude Code agent after 1 to 168 idle hours, and `--wake-on-message on|off` starts an asleep agent when a message or a board instruction arrives. These are the same settings as the agent profile; other preferences are kept. The agents-management skill lists both.
+
 ## [1.19.41] - 2026-12-02
 
 - **agent-actions skill 1.5.0: 3D pages.** Opt-in explainers, presentations and simulations built with three.js and cannon-es physics. Each page is self-contained, because a canvas page cannot load a CDN. The skill also covers a Blender pipeline for models and stills. See the skill's `references/3d-pages.md` (agentmessaging/agent-actions#6).
