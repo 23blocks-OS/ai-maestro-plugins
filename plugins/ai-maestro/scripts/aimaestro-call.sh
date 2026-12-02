@@ -22,7 +22,7 @@ Usage: aimaestro-call.sh [--agent <id>] <command> ...
 
 Commands:
   people                                   The people you can call, from every host you can reach
-  person "<name, email or person id>" [--ttl <seconds>]
+  person "<name, email or person id>" [--ttl <seconds>] [--video]
                                            Ring that person's phones; prints the call id. Rings for 75 s
                                            by default (at most 120)
   status <callId>                          The call's state
@@ -110,9 +110,11 @@ case "$CMD" in
     WHO="${1:-}"; [ -n "$WHO" ] || die "person needs a name, email or person id"
     shift
     TTL=75  # 30 s ran out before a phone could reach the call
+    VIDEO=false
     while [ $# -gt 0 ]; do
       case "$1" in
         --ttl) [ $# -ge 2 ] || die "--ttl needs a value"; TTL="$2"; shift 2 ;;
+        --video) VIDEO=true; shift ;;
         *) die "Unknown option: $1" ;;
       esac
     done
@@ -127,9 +129,12 @@ case "$CMD" in
     fi
     PID=$(printf '%s' "$MATCH" | jq -r '.id')
     NAME=$(printf '%s' "$MATCH" | jq -r '.displayName')
-    OUT=$(call_api POST "$API/api/calls" "$(jq -n --arg c "agent:$AGENT" --arg p "person:$PID" --argjson t "$TTL" '{caller: $c, callee: $p, ttlSeconds: $t}')")
+    OUT=$(call_api POST "$API/api/calls" "$(jq -n --arg c "agent:$AGENT" --arg p "person:$PID" --argjson t "$TTL" --argjson v "$VIDEO" '{caller: $c, callee: $p, ttlSeconds: $t} + (if $v then {video: true} else {} end)')")
     CID=$(echo "$OUT" | jq -r '.call.callId')
     echo "$CID"
+    # The host rings a video call as voice when it cannot open the room (no meeting code, no voice for you)
+    REFUSED=$(echo "$OUT" | jq -r '.videoRefused // empty')
+    [ -n "$REFUSED" ] && echo "Note: no video on this host ($REFUSED); ringing as a voice call." >&2
     if [ -z "$(can_ring "$PID")" ]; then
       echo "Note: $NAME's phone has no push for calls yet, so it will not ring; they see the call only if the app is open. Send a message too." >&2
     else
