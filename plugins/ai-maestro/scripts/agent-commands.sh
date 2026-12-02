@@ -744,27 +744,33 @@ HELP
 cmd_delete() {
     local agent=""
     local confirm_delete=false
+    local hard=false
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --confirm) confirm_delete=true; shift ;;
+            --hard) hard=true; shift ;;
             # Old flags, still accepted so scripts don't break: the folder and data are always kept
             --keep-folder|--keep-data) shift ;;
             -h|--help)
                 cat << 'HELP'
-Usage: aimaestro-agent.sh delete <agent> --confirm
+Usage: aimaestro-agent.sh delete <agent> --confirm [--hard]
 
 Stops the agent's tmux sessions, marks it deleted in the agent list and
 removes its messaging (AMP) folder. Its project folder and its data
-(~/.aimaestro/agents/<id>/) stay on disk; remove them yourself if you no
-longer need them.
+(~/.aimaestro/agents/<id>/) stay on disk.
+
+With --hard, AI Maestro first backs the agent up, then removes it from the
+agent list and deletes its data folder. The project folder still stays.
 
 Options:
   --confirm         Required for deletion (safety flag)
+  --hard            Delete for good, after a backup
 
 Examples:
   aimaestro-agent.sh delete my-agent --confirm
   aimaestro-agent.sh delete abc123-uuid --confirm
+  aimaestro-agent.sh delete old-agent --confirm --hard
 HELP
                 return 0 ;;
             -*) print_error "Unknown option: $1"; return 1 ;;
@@ -785,7 +791,12 @@ HELP
         print_error "Deleting agent '$agent_name' requires --confirm flag"
         print_error "This will:"
         print_error "   - Stop its tmux sessions and remove its messaging (AMP) folder"
-        print_error "   - Keep its project folder and data (~/.aimaestro/agents/$agent_id/)"
+        if [[ "$hard" == true ]]; then
+            print_error "   - Back it up, then remove it from the agent list and delete ~/.aimaestro/agents/$agent_id/"
+            print_error "   - Keep its project folder"
+        else
+            print_error "   - Keep its project folder and data (~/.aimaestro/agents/$agent_id/)"
+        fi
         print_error ""
         print_error "Run with --confirm to proceed"
         return 1
@@ -798,7 +809,9 @@ HELP
     print_info "Deleting agent '$agent_name'..."
     local response
     # MEDIUM-010: Add timeout to curl
-    response=$(curl -s --max-time 30 -X DELETE "${api_base}/api/agents/${agent_id}")
+    local query=""
+    [[ "$hard" == true ]] && query="?hard=true"
+    response=$(curl -s --max-time 30 -X DELETE "${api_base}/api/agents/${agent_id}${query}")
 
     local error
     error=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end')
@@ -807,7 +820,8 @@ HELP
         return 1
     fi
 
-    print_success "Agent deleted: $agent_name"
+    if [[ "$hard" == true ]]; then print_success "Agent deleted for good (backup kept): $agent_name"
+    else print_success "Agent deleted: $agent_name"; fi
 }
 
 # ============================================================================

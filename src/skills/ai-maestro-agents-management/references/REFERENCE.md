@@ -92,6 +92,8 @@ Agent: backend-api
 2. Calls `DELETE /api/agents/<id>` (a soft delete): kills the agent's tmux sessions, marks it deleted in the registry and removes its AMP messaging directory
 3. Leaves the project folder and the agent's data (`~/.aimaestro/agents/<id>/`) on disk
 
+With `--hard` it calls `DELETE /api/agents/<id>?hard=true`: AI Maestro backs the agent up, removes it from the registry and deletes `~/.aimaestro/agents/<id>/`. The project folder stays.
+
 `--keep-folder` and `--keep-data` are still accepted, so old scripts keep working, but they change nothing.
 
 ---
