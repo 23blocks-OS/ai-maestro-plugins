@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.43] - 2026-12-02
+
+- **AI Maestro Modules from the CLI (F134).** `aimaestro-agent.sh module list [--json]` shows the modules on this host, loaded or not and why. `module add <repo> [--ref <x>]` clones a module pinned to a commit; it loads at the next restart of AI Maestro. Needs AI Maestro 0.107.50. The agents-management skill lists both.
+
 ## [1.19.42] - 2026-12-02
 
 - **Idle agents from the CLI (F073).** `aimaestro-agent.sh update <agent> --hibernate-after <hours>|off` hibernates an idle Claude Code agent after 1 to 168 idle hours, and `--wake-on-message on|off` starts an asleep agent when a message or a board instruction arrives. These are the same settings as the agent profile; other preferences are kept. The agents-management skill lists both.

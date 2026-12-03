@@ -92,6 +92,7 @@ main() {
         delete)    shift; cmd_delete "$@" ;;
         update)    shift; cmd_update "$@" ;;
         credential) shift; cmd_credential "$@" ;;
+        module)    shift; cmd_module "$@" ;;
         rename)    shift; cmd_rename "$@" ;;
         session)   shift; cmd_session "$@" ;;
         hibernate) shift; cmd_hibernate "$@" ;;
