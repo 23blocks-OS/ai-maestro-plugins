@@ -28,6 +28,7 @@ Commands:
   delete <agent>                Delete an agent
   update <agent>                Update agent properties
   credential switch <agent>...  Move agents (or a --crew <tag>) to another account
+  module list|add <repo>        AI Maestro Modules on this host; add one from its repo
   rename <old> <new>            Rename an agent
   session <subcommand>          Manage agent sessions
   hibernate <agent>             Hibernate an agent
@@ -1347,3 +1348,60 @@ HELP
     [[ $failed -eq 0 ]] || { print_error "$failed agent(s) failed"; return 1; }
     print_success "Model access set for ${#targets[@]} agent(s)"
 }
+
+# ============================================================================
+# MODULE (AI Maestro Modules, F134: features that plug into AI Maestro)
+# ============================================================================
+
+cmd_module() {
+    local sub="${1:-list}"; [[ $# -gt 0 ]] && shift
+    local api_base response
+    api_base=$(get_api_base)
+    case "$sub" in
+        list|ls)
+            local json=false
+            [[ "${1:-}" == "--json" ]] && json=true
+            response=$(curl -s --max-time 15 "${api_base}/api/modules") || { print_error "AI Maestro does not answer at ${api_base}"; return 1; }
+            if [[ "$json" == true ]]; then echo "$response" | jq '.modules'; return 0; fi
+            echo "$response" | jq -r '
+              if (.modules | length) == 0 then "No modules on this host (~/.aimaestro/modules)"
+              else .modules[] | (if .loaded then "loaded " else "FAILED " end) + .name + " " + (.version // "?")
+                + (if .commit then " at " + .commit[0:7] else "" end)
+                + (if .error then "\n         " + .error else "" end)
+                + (if .legacy then "\n         no aimaestro-module.json yet: update this module" else "" end) end'
+            ;;
+        add)
+            local repo="" ref=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    --ref) [[ $# -lt 2 ]] && { print_error "--ref requires a value"; return 1; }; ref="$2"; shift 2 ;;
+                    -*) print_error "Unknown option: $1"; return 1 ;;
+                    *) repo="$1"; shift ;;
+                esac
+            done
+            [[ -z "$repo" ]] && { print_error "Usage: aimaestro-agent.sh module add <repo> [--ref <branch|tag|commit>]"; return 1; }
+            response=$(jq -n --arg r "$repo" --arg f "$ref" '{repo: $r} + (if $f == "" then {} else {ref: $f} end)' \
+                | curl -s --max-time 900 -X POST "${api_base}/api/modules" -H "Content-Type: application/json" -d @-)
+            local error
+            error=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end')
+            [[ -n "$error" ]] && { print_error "$error"; return 1; }
+            print_success "Module $(echo "$response" | jq -r '.name + " " + .version + " added at " + .commit[0:7]')"
+            echo "  It loads when AI Maestro restarts (pm2 restart ai-maestro). It runs inside AI Maestro: add only modules you trust."
+            ;;
+        -h|--help|help)
+            cat << 'HELP'
+Usage: aimaestro-agent.sh module <list|add>
+
+  list [--json]                       The AI Maestro Modules on this host, loaded or not, and why
+  add <repo> [--ref <branch|tag|commit>]
+                                      Clone a module (aimaestro-module.json at its root), pinned to a commit;
+                                      it loads at the next restart of AI Maestro
+
+Modules add features to AI Maestro itself (meetings, the Jarvis cerebellum, company brains, your own).
+The contract: docs/SPEC-MODULES.md in AI Maestro, and the example module repo.
+HELP
+            ;;
+        *) print_error "Unknown module command: $sub (list, add)"; return 1 ;;
+    esac
+}
+
