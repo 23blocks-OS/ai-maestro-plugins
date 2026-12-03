@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.44] - 2026-12-02
+
+- **`aimaestro-agent.sh module update <name> [--yes]`** shows what changed in a module's repo and, with `--yes`, moves it to the newest commit. **`module remove <name> --yes`** deletes it. Module names are checked before any request. Needs AI Maestro 0.107.51.
+
 ## [1.19.43] - 2026-12-02
 
 - **AI Maestro Modules from the CLI (F134).** `aimaestro-agent.sh module list [--json]` shows the modules on this host, loaded or not and why. `module add <repo> [--ref <x>]` clones a module pinned to a commit; it loads at the next restart of AI Maestro. Needs AI Maestro 0.107.50. The agents-management skill lists both.

@@ -28,7 +28,7 @@ Commands:
   delete <agent>                Delete an agent
   update <agent>                Update agent properties
   credential switch <agent>...  Move agents (or a --crew <tag>) to another account
-  module list|add <repo>        AI Maestro Modules on this host; add one from its repo
+  module list|add|update|remove AI Maestro Modules on this host (module --help)
   rename <old> <new>            Rename an agent
   session <subcommand>          Manage agent sessions
   hibernate <agent>             Hibernate an agent
@@ -1388,20 +1388,67 @@ cmd_module() {
             print_success "Module $(echo "$response" | jq -r '.name + " " + .version + " added at " + .commit[0:7]')"
             echo "  It loads when AI Maestro restarts (pm2 restart ai-maestro). It runs inside AI Maestro: add only modules you trust."
             ;;
+        update)
+            local name="" yes=false
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    -y|--yes) yes=true; shift ;;
+                    -*) print_error "Unknown option: $1"; return 1 ;;
+                    *) name="$1"; shift ;;
+                esac
+            done
+            [[ -z "$name" ]] && { print_error "Usage: aimaestro-agent.sh module update <name> [--yes]"; return 1; }
+            [[ "$name" =~ ^[a-z][a-z0-9-]{1,39}$ ]] || { print_error "Not a module name: $name"; return 1; }
+            response=$(curl -s --max-time 180 "${api_base}/api/modules/${name}/update")
+            local err
+            err=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end')
+            [[ -n "$err" ]] && { print_error "$err"; return 1; }
+            if [[ "$(echo "$response" | jq -r '.updateAvailable')" != "true" ]]; then
+                print_success "$name is up to date at $(echo "$response" | jq -r '.commit[0:7]')"; return 0
+            fi
+            echo "$name: newer version $(echo "$response" | jq -r '.latest[0:7]') (you have $(echo "$response" | jq -r '.commit[0:7]')). What changed:"
+            echo "$response" | jq -r '.changes[] | "  " + .'
+            if [[ "$yes" != true ]]; then echo "Run again with --yes to update."; return 0; fi
+            response=$(jq -n --arg c "$(echo "$response" | jq -r '.latest')" '{commit: $c}' \
+                | curl -s --max-time 900 -X PATCH "${api_base}/api/modules/${name}" -H "Content-Type: application/json" -d @-)
+            err=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end')
+            [[ -n "$err" ]] && { print_error "$err"; return 1; }
+            print_success "$name moved to $(echo "$response" | jq -r '.commit[0:7] + " (version " + .version + ")"'). It loads when AI Maestro restarts."
+            ;;
+        remove|rm)
+            local name="" yes=false
+            while [[ $# -gt 0 ]]; do
+                case "$1" in
+                    -y|--yes) yes=true; shift ;;
+                    -*) print_error "Unknown option: $1"; return 1 ;;
+                    *) name="$1"; shift ;;
+                esac
+            done
+            [[ -z "$name" ]] && { print_error "Usage: aimaestro-agent.sh module remove <name> --yes"; return 1; }
+            [[ "$name" =~ ^[a-z][a-z0-9-]{1,39}$ ]] || { print_error "Not a module name: $name"; return 1; }
+            [[ "$yes" != true ]] && { echo "This deletes ~/.aimaestro/modules/$name, with what the module keeps there. Run again with --yes."; return 0; }
+            response=$(curl -s --max-time 60 -X DELETE "${api_base}/api/modules/${name}")
+            local err
+            err=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end')
+            [[ -n "$err" ]] && { print_error "$err"; return 1; }
+            print_success "$name removed. It stops when AI Maestro restarts."
+            ;;
         -h|--help|help)
             cat << 'HELP'
-Usage: aimaestro-agent.sh module <list|add>
+Usage: aimaestro-agent.sh module <list|add|update|remove>
 
   list [--json]                       The AI Maestro Modules on this host, loaded or not, and why
   add <repo> [--ref <branch|tag|commit>]
                                       Clone a module (aimaestro-module.json at its root), pinned to a commit;
                                       it loads at the next restart of AI Maestro
+  update <name> [--yes]               Show what changed in the module's repo; with --yes, move to the newest commit
+  remove <name> --yes                 Delete the module from this host
 
 Modules add features to AI Maestro itself (meetings, the Jarvis cerebellum, company brains, your own).
 The contract: docs/SPEC-MODULES.md in AI Maestro, and the example module repo.
 HELP
             ;;
-        *) print_error "Unknown module command: $sub (list, add)"; return 1 ;;
+        *) print_error "Unknown module command: $sub (list, add, update, remove)"; return 1 ;;
     esac
 }
 
