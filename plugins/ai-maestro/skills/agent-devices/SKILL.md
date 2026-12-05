@@ -1,6 +1,6 @@
 ---
 name: agent-devices
-description: Use your own real devices with the Agent Device Protocol (ADP). List them, jump to one, check health, take a picture, watch the camera, record the microphone, show text or an image, or speak. Use when the user asks about your devices or homes, asks you to look, listen, show or say something on a device, or asks what a device can do. Not for the computer you run on.
+description: Use your own real devices with the Agent Device Protocol (ADP). List them, jump to one, check health, take a picture, watch the camera, record the microphone, show text, an image or a video, show an expression on a device's face, or speak. Use when the user asks about your devices or homes, asks you to look, listen, show or say something on a device, or asks what a device can do. Not for the computer you run on.
 ---
 
 # Agent devices
@@ -14,13 +14,23 @@ adp-device.sh health <device>
 adp-device.sh snapshot <device>           # prints a JPEG path: read it to see the picture
 adp-device.sh watch <device> [seconds]    # 1 to 30; prints the last frame's path
 adp-device.sh listen <device> [seconds]   # 1 to 10; prints a WAV path
-adp-device.sh show <device> "<text>"
-adp-device.sh show-image <device> <file>  # PNG or JPEG, up to 256 KiB
+adp-device.sh show <device> "<text>" [--style fit|ticker|number] [--for <s>] [--animation <a>]
+adp-device.sh show-image <device> <file> [--for <s>] [--animation <a>]   # PNG or JPEG, up to 256 KiB
+adp-device.sh play-video <device> <file> [fps] [--loop]   # any video; the first 20 s, made small for the face
+adp-device.sh express <device> <expression> [--for <s>] [--look <dir>] [--icon <emoji>] [--intensity 0-1] [--animation <a>]
 adp-device.sh say <device> "<text>"       # up to 500 bytes
 adp-device.sh run <device> <custom.owner.action> [--arg name=value] [--string name=value]...
 ```
 
 `list` shows what each device offered when last asked: add `--refresh` to ask again. Use the shortest capture that does the job, and describe only what the result shows.
+
+## A face
+
+Some devices have a face, such as a toy's eyes. Show how the conversation feels with `express`: the device draws the expression, blinks and looks around by itself. Use only the expressions and icons the device lists (`list --refresh`), at most a few a second; one per reply is plenty. `--for` is in seconds; the default is a few seconds, 0 keeps it until the next call.
+
+- `show` text fits the face; `--style ticker` scrolls a long line, `--style number` shows a big number.
+- `--animation` moves anything you show: pulse, bounce, fade, shake, float, rise (or none).
+- To show what you see, take a `snapshot` and `show-image` it. `play-video` plays a short clip.
 
 ## A person talking to you at a device
 
