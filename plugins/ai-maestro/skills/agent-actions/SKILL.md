@@ -4,7 +4,7 @@ description: Create and update interactive pages (canvases, HTML or A2UI) that t
 license: Apache-2.0
 compatibility: Requires AI Maestro dashboard. Agent must have an ID registered in ~/.aimaestro/agents/.
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
   homepage: "https://agentactions.org"
   repository: "https://github.com/agentmessaging/agent-actions"
 ---
@@ -25,6 +25,10 @@ A canvas is a page you write to your canvas directory: an HTML file, or an A2UI 
 AI Maestro sets `AIM_AGENT_ID` in agent sessions. If it is empty, look the id up by name: `jq -r '.[] | select(.name=="<name>") | .id' ~/.aimaestro/agents/registry.json`.
 
 To create or update a page, write the file (overwrite to update). The dashboard does not watch the file: tell the user to refresh or re-select it in the Canvas tab. Delete pages with `rm`.
+
+## Tags
+
+Tag a page so the user can filter the Canvas tab by topic: up to 20 tags, each 1 to 32 characters, no commas. In HTML, put `<meta name="aap:tags" content="report, weekly">` in `<head>`. In an A2UI page, use the object form: `{"tags": ["report", "weekly"], "messages": [ ... ]}`. The user can change tags in the dashboard, which edits the file: when you rewrite a page, keep the tags it has unless you mean to change them.
 
 ## Pick the format
 
