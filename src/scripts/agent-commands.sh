@@ -1367,6 +1367,7 @@ cmd_module() {
               if (.modules | length) == 0 then "No modules on this host (~/.aimaestro/modules)"
               else .modules[] | (if .loaded then "loaded " else "FAILED " end) + .name + " " + (.version // "?")
                 + (if .commit then " at " + .commit[0:7] else "" end)
+                + (if .package then " (package by " + .package.publisher + ")" else "" end)
                 + (if .error then "\n         " + .error else "" end)
                 + (if .legacy then "\n         no aimaestro-module.json yet: update this module" else "" end) end'
             ;;
@@ -1379,7 +1380,24 @@ cmd_module() {
                     *) repo="$1"; shift ;;
                 esac
             done
-            [[ -z "$repo" ]] && { print_error "Usage: aimaestro-agent.sh module add <repo> [--ref <branch|tag|commit>]"; return 1; }
+            [[ -z "$repo" ]] && { print_error "Usage: aimaestro-agent.sh module add <repo | package.tgz | https://...tgz> [--ref <branch|tag|commit>]"; return 1; }
+            # A signed package (docs/SPEC-MODULES.md section 11): a .tgz file here, or an https link to one
+            if [[ "$repo" == *.tgz ]]; then
+                [[ -n "$ref" ]] && { print_error "--ref is for repos; a package is one version"; return 1; }
+                if [[ "$repo" == https://* ]]; then
+                    response=$(jq -n --arg u "$repo" '{url: $u}' | curl -s --max-time 900 -X POST "${api_base}/api/modules/package" -H "Content-Type: application/json" -d @-)
+                else
+                    [[ -f "$repo" ]] || { print_error "No such file: $repo"; return 1; }
+                    response=$(curl -s --max-time 900 -X POST "${api_base}/api/modules/package" -H "Content-Type: application/gzip" --data-binary "@${repo}")
+                fi
+                local perr
+                perr=$(echo "$response" | jq -r 'if .error then (.message // .error) else empty end' 2>/dev/null)
+                [[ -n "$perr" ]] && { print_error "$perr"; return 1; }
+                [[ "$(echo "$response" | jq -r '.name // empty' 2>/dev/null)" ]] || { print_error "AI Maestro did not accept the package (it needs 0.107.80 or newer): ${response:0:200}"; return 1; }
+                print_success "Module $(echo "$response" | jq -r '.name + " " + .version + (if .updated then " updated" else " added" end) + ", signed by " + (.publisher.name // .publisher.id)')"
+                echo "  It loads when AI Maestro restarts (pm2 restart ai-maestro)."
+                return 0
+            fi
             response=$(jq -n --arg r "$repo" --arg f "$ref" '{repo: $r} + (if $f == "" then {} else {ref: $f} end)' \
                 | curl -s --max-time 900 -X POST "${api_base}/api/modules" -H "Content-Type: application/json" -d @-)
             local error
@@ -1441,6 +1459,8 @@ Usage: aimaestro-agent.sh module <list|add|update|remove>
   add <repo> [--ref <branch|tag|commit>]
                                       Clone a module (aimaestro-module.json at its root), pinned to a commit;
                                       it loads at the next restart of AI Maestro
+  add <package.tgz | https://...tgz>  Install or update a module from a signed package (commercial modules);
+                                      AI Maestro checks the publisher's signature and every file first
   update <name> [--yes]               Show what changed in the module's repo; with --yes, move to the newest commit
   remove <name> --yes                 Delete the module from this host
 
