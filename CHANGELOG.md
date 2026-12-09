@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.50] - 2026-12-09
+
+- **The hook's heartbeat carries an agent's token.** In an agent container, when `AGENT_TOKEN` or `AGENT_TOKEN_FILE` is set, the AI Maestro hook sends it as `Authorization: Bearer` on `/api/agents/<id>/heartbeat`, which now refuses a heartbeat without it for an agent that has a token (23blocks-OS/ai-maestro#1000). Elsewhere nothing changes.
+
 ## [1.19.48] - 2026-12-08
 
 - **`aimaestro-agent.sh module add <package.tgz | https://...tgz>`** installs or updates a module from a signed package (docs/SPEC-MODULES.md section 11), the way commercial modules are delivered. `module list` shows "(package by <publisher>)" for those. Needs AI Maestro 0.107.80.
