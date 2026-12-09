@@ -1,11 +1,11 @@
 {
   "name": "ai-maestro",
-  "version": "1.19.48",
+  "version": "1.19.49",
   "description": "AI agent orchestration \u2014 memory search, code graph, AMP messaging, docs search, task planning",
   "output": "./plugins/ai-maestro",
   "plugin": {
     "name": "ai-maestro",
-    "version": "1.19.48",
+    "version": "1.19.49",
     "description": "AI agent orchestration: agent messaging (AMP), identity (AID), canvas pages, memory, docs and code graph search, agent management and planning",
     "author": {
       "name": "23blocks"
@@ -92,6 +92,18 @@
         "examples": "skills/agentic-sql/examples",
         "requirements.txt": "skills/agentic-sql/requirements.txt",
         "LICENSE": "skills/agentic-sql/LICENSE"
+      }
+    },
+    {
+      "name": "agentic-verify",
+      "description": "agentic-verify skill, kept in its own repository and pulled in at build time",
+      "type": "git",
+      "repo": "https://github.com/23blocks-OS/agentic-verify.git",
+      "ref": "main",
+      "map": {
+        "SKILL.md": "skills/agentic-verify/SKILL.md",
+        "reference": "skills/agentic-verify/reference",
+        "LICENSE": "skills/agentic-verify/LICENSE"
       }
     },
     {
