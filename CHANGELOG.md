@@ -3,6 +3,10 @@
 All notable changes to AI Maestro Plugins are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.19.48] - 2026-12-08
+
+- **`aimaestro-agent.sh module add <package.tgz | https://...tgz>`** installs or updates a module from a signed package (docs/SPEC-MODULES.md section 11), the way commercial modules are delivered. `module list` shows "(package by <publisher>)" for those. Needs AI Maestro 0.107.80.
+
 ## [1.19.44] - 2026-12-02
 
 - **`aimaestro-agent.sh module update <name> [--yes]`** shows what changed in a module's repo and, with `--yes`, moves it to the newest commit. **`module remove <name> --yes`** deletes it. Module names are checked before any request. Needs AI Maestro 0.107.51.
