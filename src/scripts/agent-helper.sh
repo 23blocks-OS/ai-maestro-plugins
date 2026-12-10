@@ -905,6 +905,13 @@ check_api_running() {
         return 1
     fi
 
+    if [[ "$http_code" == "401" ]]; then
+        print_error "AI Maestro at ${api_base} is running, but it requires its access token (HTTP 401)"
+        echo "" >&2
+        echo "Run this command on that computer instead: its own tools need no token." >&2
+        return 1
+    fi
+
     if [[ "$http_code" != "200" ]]; then
         print_error "AI Maestro is not running at ${api_base} (HTTP $http_code)"
         echo "" >&2
