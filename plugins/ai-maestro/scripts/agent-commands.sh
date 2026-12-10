@@ -597,42 +597,57 @@ HELP
         return 1
     fi
 
-    # MEDIUM-6: Validate directory path is safe using realpath for proper canonicalization
-    # This handles symlinks and .. correctly
-    local resolved_dir
-    if command -v realpath >/dev/null 2>&1; then
-        # Use realpath -m to handle non-existent paths
-        resolved_dir=$(realpath -m "$dir" 2>/dev/null) || resolved_dir="$dir"
+    # B048: on another host, that host makes the folder and its starter files, with its own home for "~".
+    # The shell already turned ~ into this computer's home, so it goes back to ~; nothing is made here.
+    local remote_target=false remote_folder=false
+    if [[ -n "${AIMAESTRO_API_BASE:-}" ]]; then
+        local target_id
+        target_id=$(curl -s --max-time 5 "${AIMAESTRO_API_BASE%/}/api/hosts/identity" 2>/dev/null | jq -r '.host.id // empty' 2>/dev/null)
+        _init_self_host 2>/dev/null || true
+        [[ -n "$target_id" && "$target_id" != "${_SELF_HOST_ID:-}" ]] && remote_target=true
+    fi
+    if [[ "$remote_target" == true ]]; then
+        [[ "$dir" == "$HOME" || "$dir" == "$HOME/"* ]] && dir="~${dir#"$HOME"}"
+        [[ "$no_folder" == false && "$force_folder" == false ]] && remote_folder=true
+        print_info "Creating the agent on ${AIMAESTRO_API_BASE%/}: its folder $dir is made there"
     else
-        # Fallback for systems without realpath
-        resolved_dir=$(cd -P -- "$(dirname "$dir")" 2>/dev/null && pwd)/$(basename -- "$dir") 2>/dev/null || resolved_dir="$dir"
-    fi
-    # Note: /tmp on macOS is a symlink to /private/tmp, so check both
-    # Also resolve HOME in case it contains symlinks
-    local resolved_home
-    resolved_home=$(realpath -m "$HOME" 2>/dev/null) || resolved_home="$HOME"
-    if [[ "$resolved_dir" != "$resolved_home"* && "$resolved_dir" != "/opt"* && "$resolved_dir" != "/tmp"* && "$resolved_dir" != "/private/tmp"* ]]; then
-        print_error "Directory must be under home directory, /opt, or /tmp"
-        return 1
-    fi
-    dir="$resolved_dir"
-
-    # Check if directory already exists (unless --force-folder is specified)
-    if [[ -d "$dir" && "$force_folder" == false ]]; then
-        print_error "Directory already exists: $dir"
-        print_error "Use --force-folder to use an existing directory"
-        return 1
-    fi
-
-    # Create project folder
-    if [[ "$no_folder" == false ]]; then
-        print_info "Creating project folder: $dir"
-        # MEDIUM-002: Check mkdir result
-        if ! mkdir -p "$dir"; then
-            print_error "Failed to create directory: $dir"
+        # MEDIUM-6: Validate directory path is safe using realpath for proper canonicalization
+        # This handles symlinks and .. correctly
+        local resolved_dir
+        if command -v realpath >/dev/null 2>&1; then
+            # Use realpath -m to handle non-existent paths
+            resolved_dir=$(realpath -m "$dir" 2>/dev/null) || resolved_dir="$dir"
+        else
+            # Fallback for systems without realpath
+            resolved_dir=$(cd -P -- "$(dirname "$dir")" 2>/dev/null && pwd)/$(basename -- "$dir") 2>/dev/null || resolved_dir="$dir"
+        fi
+        # Note: /tmp on macOS is a symlink to /private/tmp, so check both
+        # Also resolve HOME in case it contains symlinks
+        local resolved_home
+        resolved_home=$(realpath -m "$HOME" 2>/dev/null) || resolved_home="$HOME"
+        if [[ "$resolved_dir" != "$resolved_home"* && "$resolved_dir" != "/opt"* && "$resolved_dir" != "/tmp"* && "$resolved_dir" != "/private/tmp"* ]]; then
+            print_error "Directory must be under home directory, /opt, or /tmp"
             return 1
         fi
-        create_project_template "$dir" "$name" "$permissions"
+        dir="$resolved_dir"
+
+        # Check if directory already exists (unless --force-folder is specified)
+        if [[ -d "$dir" && "$force_folder" == false ]]; then
+            print_error "Directory already exists: $dir"
+            print_error "Use --force-folder to use an existing directory"
+            return 1
+        fi
+
+        # Create project folder
+        if [[ "$no_folder" == false ]]; then
+            print_info "Creating project folder: $dir"
+            # MEDIUM-002: Check mkdir result
+            if ! mkdir -p "$dir"; then
+                print_error "Failed to create directory: $dir"
+                return 1
+            fi
+            create_project_template "$dir" "$name" "$permissions"
+        fi
     fi
 
     # Build JSON payload
@@ -651,6 +666,7 @@ HELP
             workingDirectory: $dir,
             createSession: $createSession
         }')
+    [[ "$remote_folder" == true ]] && payload=$(echo "$payload" | jq --arg p "$permissions" '. + {createFolder: true, permissions: $p}')
 
     # Add optional fields
     [[ -n "$model" ]] && payload=$(echo "$payload" | jq --arg m "$model" '. + {model: $m}')
@@ -708,7 +724,7 @@ HELP
     if [[ -n "$agent_id" ]]; then
         print_success "Agent created: $name"
         echo "   ID: $agent_id"
-        echo "   Directory: $dir"
+        echo "   Directory: $(echo "$response" | jq -r --arg d "$dir" '.agent.workingDirectory // $d')"
         [[ "$force_folder" == true ]] && echo "   Note: Used existing directory (--force-folder)"
         if [[ "$no_session" == false ]]; then
             # The create call only records the session; waking starts it (program, model access, trust level)
