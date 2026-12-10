@@ -31,11 +31,11 @@ _detect_openssl() {
         "/home/linuxbrew/.linuxbrew/opt/openssl@3/bin/openssl"
     )
 
-    # Quick check: if system openssl is OpenSSL 3.x+, Ed25519 is supported
+    # Quick check: if system openssl is OpenSSL 1.1.1 or 3.x and later, Ed25519 is supported
     if command -v openssl &>/dev/null; then
         local ver
         ver=$(openssl version 2>/dev/null || true)
-        if [[ "$ver" == OpenSSL\ 3.* ]] || [[ "$ver" == OpenSSL\ 1.1.1* ]]; then
+        if [[ "$ver" =~ ^OpenSSL\ (1\.1\.1|[3-9]\.|[1-9][0-9]+\.) ]]; then
             echo "openssl"
             return 0
         fi
@@ -46,7 +46,7 @@ _detect_openssl() {
         if [ -x "$candidate" ]; then
             local ver
             ver=$("$candidate" version 2>/dev/null || true)
-            if [[ "$ver" == OpenSSL\ 3.* ]] || [[ "$ver" == OpenSSL\ 1.1.1* ]]; then
+            if [[ "$ver" =~ ^OpenSSL\ (1\.1\.1|[3-9]\.|[1-9][0-9]+\.) ]]; then
                 echo "$candidate"
                 return 0
             fi
