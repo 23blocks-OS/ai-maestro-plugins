@@ -33,7 +33,7 @@ Commands:
   review <id> [--result "<what was done>"]                    Move to Review, saying what was done
   done <id> [--result "<what was done>"]                      Move to Done, saying what was done
   move <id> <status> [--result "<text>"]                      backlog | pending | in_progress | review | completed
-  wait <id> --on juan|outside|hold|<agent-id> [--note "<text>"]   Waiting, and on whom
+  wait <id> --on operator|outside|hold|<agent-id> [--note "<text>"]   Waiting, and on whom
   comment <id> "<text>"                                       Write on the card (stored and shown; never sent to anyone)
   place <id> q1|q2|q3|q4|none                                 Put a card on the Eisenhower matrix (none = take it off)
   list [--mine] [--overdue] [--waiting-on <who>] [--status <status>] [--quadrant q1|q2|q3|q4|unplaced]   Your board (own, team and project cards assigned to you)
@@ -88,7 +88,7 @@ if [ "$CMD" = "schema" ]; then
   "environment": {"AIM_AGENT_ID": "your agent id", "AIMAESTRO_API": "API base (default http://localhost:23000)", "AIM_SESSION_ID": "your conversation id, recorded as a card's origin when set"},
   "statuses": ["backlog", "pending", "in_progress", "review", "waiting", "completed"],
   "kinds": ["task", "idea", "bug", "research"],
-  "waiting_on": ["juan", "outside", "hold", "<agent id or name>"],
+  "waiting_on": ["operator", "outside", "hold", "<agent id or name>"],
   "quadrants": ["q1", "q2", "q3", "q4", "none"],
   "commands": [
     {"name": "add", "args": ["<subject>"], "flags": ["--desc <text>", "--blocked-by <id> (repeatable)", "--team <teamId>", "--project <hostId:projectId>", "--assign <agent>", "--quadrant q1|q2|q3|q4", "--org <org>", "--due YYYY-MM-DD", "--owner <agent> (repeatable)", "--thread <message id>"], "about": "Add a card (starts as To Do). Records where it came from."},
@@ -398,7 +398,7 @@ case "$CMD" in
           elif ($qd != null) and ((["q1","q2","q3","q4","none"] | index($qd)) == null) then "item \($e.key + 1) (\(.subject)): unknown quadrant \($qd)"
           elif ($du != null) and (($du | type) != "string" or ($du | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not)) then "item \($e.key + 1) (\(.subject)): due must be a date like 2026-10-31"
           elif ($ow != null) and ((($ow | type) != "array") or ($ow | map(type != "string") | any)) then "item \($e.key + 1) (\(.subject)): owners must be a list of agent ids or names"
-          elif ($st == "waiting") and ((.waitingOn // "") == "") then "item \($e.key + 1) (\(.subject)): a waiting card needs waitingOn (juan, outside, hold or an agent)"
+          elif ($st == "waiting") and ((.waitingOn // "") == "") then "item \($e.key + 1) (\(.subject)): a waiting card needs waitingOn (operator, outside, hold or an agent)"
           else empty end
       end' 2>&1) || die "Not valid JSON: $problems"
     [ -z "$problems" ] || { printf '%s\n' "$problems" >&2; die "Nothing was added: fix the list above"; }
@@ -472,7 +472,7 @@ case "$CMD" in
         *) die "Unknown option: $1" ;;
       esac
     done
-    [ "$status" != "waiting" ] || die "Use: wait <id> --on juan|outside|hold|<agent-id>"
+    [ "$status" != "waiting" ] || die "Use: wait <id> --on operator|outside|hold|<agent-id>"
     is_status "$status" || die "Unknown status '$status' (backlog, pending, in_progress, review, completed)"
     resolved=$(resolve "$id") || exit 1
     IFS='|' read -r scope team full hb pid <<< "$resolved"
@@ -490,7 +490,7 @@ case "$CMD" in
         *) die "Unknown option for wait: $1" ;;
       esac
     done
-    [ -n "$on" ] || die "wait needs --on juan|outside|hold|<agent-id>"
+    [ -n "$on" ] || die "wait needs --on operator|outside|hold|<agent-id>"
     resolved=$(resolve "$id") || exit 1
     IFS='|' read -r scope team full hb pid <<< "$resolved"
     update "$scope" "$team" "$full" "$hb" "$pid" "$(jq -n --arg on "$on" --arg n "$note" '{status:"waiting", waitingOn:$on} + (if $n != "" then {waitingNote:$n} else {} end)')"
@@ -544,10 +544,12 @@ case "$CMD" in
       pc=$(project_cards)
       b=$(printf '%s' "$b" | jq --argjson p "$pc" '.cards += $p')
     fi
+    # the operator was called juan before AI Maestro 0.107.91
+    [ "$waiting_on" != "juan" ] || waiting_on=operator
     today=$(date +%Y-%m-%d)
     printf '%s' "$b" | jq -r --arg w "$waiting_on" --arg s "$status" --arg q "$quadrant" --arg who "$showwho" --arg od "$overdue" --arg today "$today" '
       .cards
-      | map(select(($od == "" or (.due != null and .due < $today and .status != "completed")) and ($w == "" or (.status == "waiting" and .waitingOn == $w)) and ($s == "" or .status == $s) and ($q == "" or ($q == "unplaced" and (.quadrant == null)) or .quadrant == $q)))
+      | map(select(($od == "" or (.due != null and .due < $today and .status != "completed")) and ($w == "" or (.status == "waiting" and (if .waitingOn == "juan" then "operator" else .waitingOn end) == $w)) and ($s == "" or .status == $s) and ($q == "" or ($q == "unplaced" and (.quadrant == null)) or .quadrant == $q)))
       | if length == 0 then "No cards." else
           .[] | "\(.id[0:8])  \(.status | . + (" " * (11 - length)))  \(if .quadrant then (.quadrant | ascii_upcase) else "--" end)  \(if (.kind // "task") != "task" then "[" + .kind + "] " else "" end)\(.subject)"
             + (if .status == "waiting" then "  [waiting on \(.waitingOn)\(if .waitingNote then ": " + .waitingNote else "" end)]" else "" end)
