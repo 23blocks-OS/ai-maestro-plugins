@@ -225,11 +225,16 @@ if [ "$HTTP_STATUS" = "201" ]; then
     AUTH_HOST=$(echo "$AUTH_URL" | sed -E 's|https?://||' | cut -d/ -f1)
     REG_FILE="${AID_REG_DIR}/${AUTH_HOST}.json"
 
+    TOKEN_ENDPOINT=$(echo "$HTTP_BODY" | jq -r '.data.attributes.token_endpoint // empty' 2>/dev/null)
+    OIDC_ISSUER=$(echo "$HTTP_BODY" | jq -r '.data.attributes.oidc_issuer // empty' 2>/dev/null)
+
     jq -n \
         --arg auth_server "$AUTH_URL" \
         --arg unique_id "$UNIQUE_ID" \
         --arg name "$REG_NAME" \
         --arg status "$REG_STATUS" \
+        --arg token_endpoint "${TOKEN_ENDPOINT:-}" \
+        --arg oidc_issuer "${OIDC_ISSUER:-}" \
         --arg registered_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --argjson role_id "$ROLE_ID" \
         '{
@@ -238,6 +243,8 @@ if [ "$HTTP_STATUS" = "201" ]; then
             name: $name,
             status: $status,
             role_id: $role_id,
+            token_endpoint: (if $token_endpoint != "" then $token_endpoint else null end),
+            oidc_issuer: (if $oidc_issuer != "" then $oidc_issuer else null end),
             registered_at: $registered_at
         }' > "$REG_FILE"
     chmod 600 "$REG_FILE"
