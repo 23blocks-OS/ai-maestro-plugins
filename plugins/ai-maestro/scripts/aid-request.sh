@@ -212,16 +212,14 @@ if [ "$POLL_MODE" = true ]; then
     if [ "$HTTP_STATUS" = "200" ]; then
         REG_STATUS=$(echo "$HTTP_BODY" | jq -r '.data.attributes.status // .status // "unknown"' 2>/dev/null)
         POLL_TOKEN_ENDPOINT=$(echo "$HTTP_BODY" | jq -r '.data.attributes.token_endpoint // empty' 2>/dev/null)
+        POLL_OIDC_ISSUER=$(echo "$HTTP_BODY" | jq -r '.data.attributes.oidc_issuer // empty' 2>/dev/null)
 
-        # Update local file with status and token_endpoint
-        if [ -n "$POLL_TOKEN_ENDPOINT" ]; then
-            jq --arg status "$REG_STATUS" --arg te "$POLL_TOKEN_ENDPOINT" \
-                '.status = $status | .token_endpoint = $te' "$REG_FILE" > "${REG_FILE}.tmp" && \
-                mv "${REG_FILE}.tmp" "$REG_FILE"
-        else
-            jq --arg status "$REG_STATUS" '.status = $status' "$REG_FILE" > "${REG_FILE}.tmp" && \
-                mv "${REG_FILE}.tmp" "$REG_FILE"
-        fi
+        # Update local file with status, and token_endpoint / oidc_issuer when the server sent them
+        jq --arg status "$REG_STATUS" --arg te "$POLL_TOKEN_ENDPOINT" --arg iss "$POLL_OIDC_ISSUER" \
+            '.status = $status
+             | (if $te != "" then .token_endpoint = $te else . end)
+             | (if $iss != "" then .oidc_issuer = $iss else . end)' "$REG_FILE" > "${REG_FILE}.tmp" && \
+            mv "${REG_FILE}.tmp" "$REG_FILE"
         chmod 600 "$REG_FILE"
 
         case "$REG_STATUS" in
@@ -357,6 +355,7 @@ if [ "$HTTP_STATUS" = "201" ] || [ "$HTTP_STATUS" = "202" ]; then
     EXPIRES_IN=$(echo "$HTTP_BODY" | jq -r '.data.attributes.expires_in // empty' 2>/dev/null)
     INTERVAL=$(echo "$HTTP_BODY" | jq -r '.data.attributes.interval // "5"' 2>/dev/null)
     TOKEN_ENDPOINT=$(echo "$HTTP_BODY" | jq -r '.data.attributes.token_endpoint // empty' 2>/dev/null)
+    OIDC_ISSUER=$(echo "$HTTP_BODY" | jq -r '.data.attributes.oidc_issuer // empty' 2>/dev/null)
 
     # Save registration info locally
     jq -n \
@@ -369,6 +368,7 @@ if [ "$HTTP_STATUS" = "201" ] || [ "$HTTP_STATUS" = "202" ]; then
         --arg expires_in "${EXPIRES_IN:-}" \
         --arg interval "${INTERVAL:-5}" \
         --arg token_endpoint "${TOKEN_ENDPOINT:-}" \
+        --arg oidc_issuer "${OIDC_ISSUER:-}" \
         --arg requested_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         '{
             auth_server: $auth_server,
@@ -380,6 +380,7 @@ if [ "$HTTP_STATUS" = "201" ] || [ "$HTTP_STATUS" = "202" ]; then
             expires_in: ($expires_in | if . != "" then tonumber else null end),
             interval: ($interval | tonumber),
             token_endpoint: (if $token_endpoint != "" then $token_endpoint else null end),
+            oidc_issuer: (if $oidc_issuer != "" then $oidc_issuer else null end),
             requested_at: $requested_at
         }' > "$REG_FILE"
     chmod 600 "$REG_FILE"
