@@ -183,7 +183,7 @@ if [ "$POLL_MODE" = true ]; then
     TIMESTAMP=$(date +%s)
     SIGN_INPUT="aid-registration-status\n${TIMESTAMP}\n${AUTH_URL}"
     PROOF_SIG=$(sign_message "$(echo -e "$SIGN_INPUT")")
-    PROOF=$(echo -n "${PROOF_SIG}${TIMESTAMP}" | base64 | tr '+/' '-_' | tr -d '=')
+    PROOF=$(echo -n "${PROOF_SIG}${TIMESTAMP}" | base64 | tr '+/' '-_' | tr -d '=\n')
 
     # Build curl headers
     CURL_HEADERS=(
