@@ -299,14 +299,9 @@ send_encrypted() {
         return 1
     fi
 
-    if [[ "$(printf '%s' "$reg" | jq -r '.provider // empty')" == *.local ]]; then
-        # AI Maestro's route takes a flat body; it adds id and timestamp, and amp/0.2 for an encrypted payload
-        body=$(printf '%s' "$out" | jq -c '{to: .envelope.to, subject: .envelope.subject, priority: .envelope.priority, payload, signature: .envelope.signature}')
-    else
-        local id ts
-        id=$(generate_message_id); ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-        body=$(printf '%s' "$out" | jq -c --arg id "$id" --arg ts "$ts" '{envelope: (.envelope + {id: $id, timestamp: $ts, thread_id: $id}), payload}')
-    fi
+    # REST /v1/route takes the flat body for every provider (AMP 08 "Request Format Variants", 14.5.6 step 7);
+    # the provider adds id and timestamp, and amp/0.2 for an encrypted payload
+    body=$(printf '%s' "$out" | jq -c '{to: .envelope.to, subject: .envelope.subject, priority: .envelope.priority, payload, signature: .envelope.signature}')
     local body_file
     body_file=$(mktemp)
     printf '%s' "$body" > "$body_file"
@@ -326,7 +321,7 @@ send_encrypted() {
     # 14.5.6 step 8: the sent copy is kept in plaintext, with its e2e record
     local msg_id
     msg_id=$(printf '%s' "$res" | jq -r '.id // empty')
-    [ -n "$msg_id" ] || msg_id=$(printf '%s' "$body" | jq -r '.envelope.id // empty')
+    [ -n "$msg_id" ] || msg_id=$(generate_message_id)
     sent=$(printf '%s' "$out" | jq --arg id "$msg_id" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         '.sent_copy | .envelope += {id: $id, timestamp: $ts, thread_id: $id}')
     save_to_sent "$sent" >/dev/null || true

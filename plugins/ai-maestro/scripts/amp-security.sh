@@ -237,11 +237,11 @@ apply_content_security() {
 # =============================================================================
 
 # The trust level of a stored message: what the receiver recorded (security.trust_level, or local.security.trust
-# in older stores), and always untrusted when the signature did not check out here.
+# in older stores), and always untrusted when the signature did not check out here or the sender's key changed.
 # Args: message_json, verify_state (from amp_verify_message, may be empty)
 message_trust() {
     local message_json="$1" verify_state="${2:-}"
-    if [ "$verify_state" = "BAD SIGNATURE" ]; then echo "untrusted"; return; fi
+    case "$verify_state" in "BAD SIGNATURE"|"KEY CHANGED") echo "untrusted"; return ;; esac
     echo "$message_json" | jq -r '.security.trust_level // .local.security.trust // empty'
 }
 
