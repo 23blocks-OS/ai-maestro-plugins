@@ -1035,7 +1035,28 @@ _amp_register_post() {
     rm -f "$body_file"
 }
 
+# The registration also publishes this agent's encryption keys and policy (AMP 14.3.3), when it has Node 24.
+# A provider that refuses them (400 or 422) gets the registration again without them.
 amp_register_request() {
+    local url="$1" body="$2" auth="${3:-}"
+    shift 2; if [ $# -gt 0 ]; then shift; fi
+    local fields response
+    fields=$(amp_e2e_register_fields)
+    if [ "$fields" = "{}" ]; then
+        _amp_register_request_once "$url" "$body" "$auth" "$@"
+        return 0
+    fi
+    response=$(_amp_register_request_once "$url" "$(printf '%s' "$body" | jq -c --argjson e "$fields" '. + $e')" "$auth" "$@")
+    # 422 encryption_key_invalid, or a provider whose schema refuses unknown fields (400/422): register as before
+    case "$(printf '%s\n' "$response" | tail -n1)" in 400|422)
+        echo "  The provider refused the registration with this agent's encryption key; registering without it (run amp-encryption.sh status)." >&2
+        _amp_register_request_once "$url" "$body" "$auth" "$@"
+        return 0 ;;
+    esac
+    printf '%s\n' "$response"
+}
+
+_amp_register_request_once() {
     local url="$1" body="$2" auth="${3:-}"
     shift 2; if [ $# -gt 0 ]; then shift; fi
 
@@ -1096,6 +1117,125 @@ amp_register_request() {
     printf '%s\n' "$response"
 }
 
+# =============================================================================
+# End-to-end encryption (AMP spec 14, e2ee:v1)
+# =============================================================================
+# The crypto runs in amp-e2e.mjs, a bundled copy of the AMP SDK core that needs
+# Node.js 24 and nothing else. Plaintext messaging never calls it, so every
+# other command works without Node. AMP_E2E=off turns the whole feature off.
+#
+# Files, all under AMP_DIR:
+#   keys/encryption/<hash>.pem   X25519 private keys (0600, folder 0700)
+#   keys/encryption/keys.json    their signed bindings (what is published)
+#   e2e/pins.json                per address: pinned identity key, newest encryption key used
+#   e2e/replay/<hash>            replay entries (14.6 steps 10 and 11), one file each
+AMP_E2E_HELPER="${SCRIPT_DIR_HELPER}/amp-e2e.mjs"
+AMP_NODE_BIN="${AMP_NODE_BIN:-node}"
+
+amp_e2e_available() {
+    [ "${AMP_E2E:-}" != "off" ] && [ -f "$AMP_E2E_HELPER" ] && command -v "$AMP_NODE_BIN" >/dev/null 2>&1 || return 1
+    local major
+    major=$("$AMP_NODE_BIN" -p 'process.versions.node.split(".")[0]' 2>/dev/null) || return 1
+    [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 24 ]
+}
+
+amp_e2e_require() {
+    amp_e2e_available && return 0
+    if [ "${AMP_E2E:-}" = "off" ]; then
+        echo "Error: end-to-end encryption is turned off here (AMP_E2E=off)." >&2
+    else
+        echo "Error: end-to-end encryption needs Node.js 24 or later (found: $("$AMP_NODE_BIN" --version 2>/dev/null || echo none))." >&2
+    fi
+    return 1
+}
+
+amp_e2e() {
+    AMP_DIR="$AMP_DIR" "$AMP_NODE_BIN" "$AMP_E2E_HELPER" "$@"
+}
+
+# The provider API base of a registration (the URL that /route, /info and /agents/... hang off).
+amp_registration_base() {
+    local reg="$1" route api
+    route=$(printf '%s' "$reg" | jq -r '.routeUrl // empty')
+    api=$(printf '%s' "$reg" | jq -r '.apiUrl // empty')
+    if [ -n "$route" ]; then echo "${route%/route}"
+    elif [[ "$(printf '%s' "$reg" | jq -r '.provider // empty')" == *.local ]]; then echo "$api"
+    else echo "${api}/v1"
+    fi
+}
+
+# Fields to add to a registration or PATCH /v1/agents/me: this agent's encryption keys and policy. Makes a key
+# the first time (and a new one 30 days before the newest expires). Prints {} when encryption is not available.
+amp_e2e_register_fields() {
+    amp_e2e_available && [ -f "${AMP_KEYS_DIR}/private.pem" ] || { echo '{}'; return 0; }
+    local out
+    out=$(amp_e2e ensure 2>/dev/null) && printf '%s' "$out" | jq -ce '{encryption_keys, encryption_policy}' 2>/dev/null || echo '{}'
+}
+
+# Every address this agent answers to, lowercase, as a JSON array.
+amp_own_addresses_json() {
+    local f
+    {
+        jq -r '.agent.address // empty' "$AMP_CONFIG" 2>/dev/null
+        for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+            [ -f "$f" ] && jq -r '.address // empty' "$f" 2>/dev/null
+        done
+    } | tr '[:upper:]' '[:lower:]' | jq -R . | jq -sc 'map(select(. != "")) | unique'
+}
+
+# Decrypt and verify an inbox file at intake (AMP 14.6), in place. Does nothing for a plaintext message or one
+# already handled. Without Node 24 the message stays encrypted and unread content is never shown.
+# Args: file [--relay]
+amp_e2e_intake_file() {
+    local file="$1" relay="${2:-}"
+    jq -e '.payload.type == "encrypted" and .security.e2e.decrypted_at == null and (.security.e2e.error == null or .security.e2e.retry == true)' "$file" >/dev/null 2>&1 || return 0
+    if ! amp_e2e_available; then
+        echo "Note: $(basename "$file" .json) is end-to-end encrypted; reading it needs Node.js 24 or later." >&2
+        return 0
+    fi
+    load_config >/dev/null 2>&1 || true
+    local from trust keyfile reg base apikey req res f
+    from=$(jq -r '.envelope.from // empty' "$file")
+    trust=$(determine_trust_level "$from" true "${AMP_TENANT:-default}" 2>/dev/null) || trust="external"
+    keyfile=$(amp_sender_key_file "$from" 2>/dev/null) || keyfile=""
+    reg=""
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do [ -f "$f" ] && { reg=$(cat "$f"); break; }; done
+    base=""; apikey=""
+    if [ -n "$reg" ]; then
+        base=$(amp_registration_base "$reg")
+        apikey=$(printf '%s' "$reg" | jq -r '.apiKey // empty')
+    fi
+    req=$(AMP_E2E_RESOLVE_KEY="$apikey" jq -n --argjson own "$(amp_own_addresses_json)" --arg trust "$trust" --arg keyfile "$keyfile" \
+        --arg url "${base:+${base}/agents/resolve/}" \
+        '{own_addresses: $own, trust_if_verified: $trust}
+         + (if $keyfile != "" then {sender_key_file: $keyfile} else {} end)
+         + (if $url != "" then {resolve: {url: $url, api_key: $ENV.AMP_E2E_RESOLVE_KEY}} else {} end)')
+    res=$(printf '%s' "$req" | amp_e2e intake "$file" ${relay:+--relay} 2>/dev/null) || true
+    case "$(printf '%s' "$res" | jq -r '.status // empty' 2>/dev/null)" in
+        ok)
+            # The provider could not scan it; scan the decrypted text here (07, 14.10)
+            local flags tmp
+            flags=$(detect_injection_patterns "$(jq -r '.payload.message // ""' "$file")" 2>/dev/null | jq -c '[.[].category] | unique' 2>/dev/null) || flags=""
+            if [ -n "$flags" ]; then
+                tmp="${file}.tmp$$"
+                ( umask 077; jq --argjson f "$flags" '.security.injection_flags = $f' "$file" > "$tmp" ) && mv "$tmp" "$file" || rm -f "$tmp"
+            fi ;;
+        pending) echo "Note: $(basename "$file" .json) is end-to-end encrypted and not decrypted yet: $(printf '%s' "$res" | jq -r '.reason')." >&2 ;;
+        error) ;;  # recorded in the file (security.e2e.error)
+        *) echo "Warning: could not process end-to-end encrypted message $(basename "$file" .json)." >&2 ;;
+    esac
+    return 0
+}
+
+# Run intake on every inbox file that holds an encrypted message not handled yet.
+amp_e2e_intake_pending() {
+    [ -d "$AMP_INBOX_DIR" ] || return 0
+    local f
+    while IFS= read -r f; do
+        [ -n "$f" ] && amp_e2e_intake_file "$f"
+    done < <(grep -rl --include='*.json' '"encrypted"' "$AMP_INBOX_DIR" 2>/dev/null || true)
+}
+
 # Verify a signature
 verify_signature() {
     local message="$1"
@@ -1144,6 +1284,30 @@ amp_sender_key_file() {
 amp_verify_message() {
     local msg="$1" from to subject priority reply_to sig keyfile hash recorded method
     AMP_VERIFY_STATE="UNVERIFIED"; AMP_VERIFY_NOTE=""
+
+    # End to end encrypted (AMP 14): checked once at intake (amp_e2e_intake_file); a reader uses the stored
+    # result (14.6) and checks that the stored body is still the one that was verified.
+    if [ "$(echo "$msg" | jq -r '.payload.type // empty')" = "encrypted" ] || \
+       [ "$(echo "$msg" | jq -r '.security.e2e.encrypted // false')" = "true" ]; then
+        local e2e_err e2e_at e2e_want e2e_got
+        e2e_err=$(echo "$msg" | jq -r '.security.e2e.error // empty')
+        e2e_at=$(echo "$msg" | jq -r '.security.e2e.decrypted_at // empty')
+        if [ -n "$e2e_err" ]; then
+            AMP_VERIFY_STATE="BAD SIGNATURE"; AMP_VERIFY_NOTE="end-to-end encrypted message that failed its checks (${e2e_err}); its content is not shown"
+        elif [ -z "$e2e_at" ]; then
+            AMP_VERIFY_NOTE="end-to-end encrypted, not decrypted yet"
+        else
+            e2e_want=$(echo "$msg" | jq -r '.security.payload_hash // empty')
+            e2e_got=$(echo "$msg" | jq -cS '.payload' | tr -d '\n' | $OPENSSL_BIN dgst -sha256 -binary | base64 | tr -d '\n')
+            if [ -z "$e2e_want" ] || [ "$e2e_got" != "$e2e_want" ]; then
+                AMP_VERIFY_STATE="BAD SIGNATURE"; AMP_VERIFY_NOTE="the body was changed after it was decrypted and verified"
+            else
+                AMP_VERIFY_STATE="VERIFIED"; AMP_VERIFY_NOTE="end-to-end encrypted; decrypted and the sender's inner signature verified at ${e2e_at}"
+            fi
+        fi
+        return 0
+    fi
+
     from=$(echo "$msg" | jq -r '.envelope.from // empty')
     sig=$(echo "$msg" | jq -r '.envelope.signature // empty')
     if [ -z "$sig" ]; then AMP_VERIFY_NOTE="the message carries no signature"; return 0; fi
@@ -1541,8 +1705,16 @@ save_to_inbox() {
     local inbox_sender_dir="${AMP_INBOX_DIR}/${sender_dir}"
     mkdir -p "$inbox_sender_dir"
 
-    # Apply content security if enabled and security module loaded
-    if [ "$apply_security" = "true" ] && type apply_content_security &>/dev/null; then
+    # security is the receiver's record, never the sender's (an incoming copy could claim "decrypted, verified")
+    message_json=$(echo "$message_json" | jq 'del(.security, .received_encrypted)')
+    local encrypted=false
+    [ "$(echo "$message_json" | jq -r '.payload.type // empty')" = "encrypted" ] && encrypted=true
+    # Untrusted until intake opens it (intake rewrites security on success or failure)
+    [ "$encrypted" = true ] && message_json=$(echo "$message_json" | jq '.security = {trust_level: "untrusted"}')
+
+    # Apply content security if enabled and security module loaded. Not to ciphertext: intake below checks
+    # an encrypted message, and the decrypted text is scanned there.
+    if [ "$encrypted" = false ] && [ "$apply_security" = "true" ] && type apply_content_security &>/dev/null; then
         # Load local config for tenant
         load_config 2>/dev/null || true
         local local_tenant="${AMP_TENANT:-default}"
@@ -1569,6 +1741,8 @@ save_to_inbox() {
 
     # Record message ID for replay protection
     echo "${id}|$(date +%s)" >> "$replay_db"
+
+    [ "$encrypted" = true ] && amp_e2e_intake_file "$inbox_file" --relay
 
     # Prune replay_db entries older than 24 hours (best-effort)
     if [ -f "$replay_db" ]; then

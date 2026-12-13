@@ -113,6 +113,8 @@ done
 require_init
 
 # Get messages
+# End-to-end encrypted messages are decrypted and checked at intake (AMP 14.6), so the list shows real subjects
+amp_e2e_intake_pending
 MESSAGES=$(list_inbox "$STATUS_FILTER")
 COUNT=$(echo "$MESSAGES" | jq 'length')
 

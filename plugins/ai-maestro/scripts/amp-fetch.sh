@@ -201,6 +201,13 @@ for provider in "${PROVIDERS[@]}"; do
                 continue
             fi
 
+            # security is this receiver's record, never one the message brings along
+            msg=$(echo "$msg" | jq -c 'del(.security, .received_encrypted)')
+            msg_encrypted=false
+            [ "$(echo "$msg" | jq -r '.payload.type // empty')" = "encrypted" ] && msg_encrypted=true
+            # Untrusted until intake opens it (intake rewrites security on success or failure)
+            [ "$msg_encrypted" = true ] && msg=$(echo "$msg" | jq -c '.security = {trust_level: "untrusted"}')
+
             # Signature verification for fetched messages
             # If the message has a valid signature, verify it locally when possible.
             # Messages from the same provider are trusted (provider verified at route time).
@@ -259,8 +266,8 @@ for provider in "${PROVIDERS[@]}"; do
                 # No public key available — accept but mark unverified
             fi
 
-            # Apply security module if available
-            if type apply_content_security &>/dev/null; then
+            # Apply security module if available (an encrypted message is checked and scanned at intake, below)
+            if [ "$msg_encrypted" = false ] && type apply_content_security &>/dev/null; then
                 load_config 2>/dev/null || true
                 msg=$(apply_content_security "$msg" "${AMP_TENANT:-default}" "$sig_valid")
             fi
@@ -284,6 +291,8 @@ for provider in "${PROVIDERS[@]}"; do
             sender_dir=$(sanitize_address_for_path "$from_addr")
             mkdir -p "${AMP_INBOX_DIR}/${sender_dir}"
             echo "$msg" > "${AMP_INBOX_DIR}/${sender_dir}/${msg_id}.json"
+            # AMP 14.6: decrypt and verify now, with this fetch as the receive time (a relay's own time never counts)
+            [ "$msg_encrypted" = true ] && amp_e2e_intake_file "${AMP_INBOX_DIR}/${sender_dir}/${msg_id}.json" --relay
 
             if [ "$VERBOSE" = true ]; then
                 subject=$(echo "$msg" | jq -r '.envelope.subject')

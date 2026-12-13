@@ -250,6 +250,11 @@ message_trust() {
 # Args: message_json, verify_state
 presented_body() {
     local message_json="$1" verify_state="${2:-}" body trust from
+    # An encrypted message not opened here has no text to show; whatever sits in payload.message is not the sender's
+    if [ "$(echo "$message_json" | jq -r '.payload.type // empty')" = "encrypted" ]; then
+        echo "[end-to-end encrypted: not opened here, content not shown]"
+        return
+    fi
     body=$(echo "$message_json" | jq -r '.payload.message // ""')
     trust=$(message_trust "$message_json" "$verify_state")
     case "$trust" in
