@@ -1,6 +1,6 @@
 {
   "name": "ai-maestro",
-  "version": "1.19.61",
+  "version": "1.19.62",
   "description": "AI agent orchestration: agent messaging (AMP), identity (AID), canvas pages, memory, docs and code graph search, agent management and planning",
   "author": {
     "name": "23blocks"
