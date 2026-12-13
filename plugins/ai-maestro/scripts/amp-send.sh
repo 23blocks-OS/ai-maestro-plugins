@@ -64,6 +64,7 @@ CONTEXT="null"
 ATTACH_FILES=()
 ATTACH_AFP=()
 AFP_INCLUDE_LINK=false
+ENCRYPT=false
 
 show_help() {
     echo "Usage: amp-send <recipient> <subject> <message> [options]"
@@ -95,6 +96,9 @@ show_help() {
     echo "                              for a bare afp:// reference."
     echo "  --afp-link                Include a time-limited download link (1 hour) in AFP"
     echo "                              attachments given as a bare afp:// reference"
+    echo "  --encrypt                 End-to-end encrypt (AMP 14): only the recipient can read it."
+    echo "                              Refuses, never falls back to plaintext, when the recipient"
+    echo "                              cannot receive it. Needs Node.js 24. No attachments yet."
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
     echo ""
@@ -153,6 +157,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --body-stdin)
             BODY_STDIN=true
+            shift
+            ;;
+        --encrypt)
+            ENCRYPT=true
             shift
             ;;
         --id)
@@ -236,6 +244,112 @@ fi
 
 # Require initialization
 require_init
+
+# =============================================================================
+# End-to-end encrypted send (AMP 14.5, 14.9.4), only with --encrypt
+# =============================================================================
+# Resolve the recipient at its provider, verify its key bindings against its identity key and the pins, seal,
+# and route the sealed message. Every failure stops the send: it never goes out in plaintext instead.
+send_encrypted() {
+    local reg="" f full from base api_key route_url info caps resp code res req out body sent
+    parse_address "$RECIPIENT"
+    full=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER" | tr '[:upper:]' '[:lower:]')
+    if [ "$ADDR_IS_LOCAL" = true ]; then
+        for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+            [ -f "$f" ] && [[ "$(jq -r '.provider // empty' "$f")" == *.local ]] && { reg=$(cat "$f"); break; }
+        done
+    elif is_registered "$ADDR_PROVIDER"; then
+        reg=$(get_registration "$ADDR_PROVIDER")
+    fi
+    if [ -z "$reg" ]; then
+        echo "❌ Not sent: --encrypt needs a registration with the provider for ${full} (amp-register)."
+        return 1
+    fi
+    from=$(printf '%s' "$reg" | jq -r '.address // empty')
+    if [ -z "$from" ] || [ "$from" != "$(printf '%s' "$from" | tr '[:upper:]' '[:lower:]')" ]; then
+        echo "❌ Not sent: this agent's address '${from}' is not lowercase, which an encrypted message needs (AMP 14.4)."
+        return 1
+    fi
+    base=$(amp_registration_base "$reg")
+    api_key=$(printf '%s' "$reg" | jq -r '.apiKey // empty')
+    route_url=$(printf '%s' "$reg" | jq -r '.routeUrl // empty')
+
+    info=$(curl -s --connect-timeout 5 --max-time 10 "${base}/info" 2>/dev/null) || info=""
+    caps=$(printf '%s' "$info" | jq -c '.capabilities // []' 2>/dev/null) || caps='[]'
+    [ -n "$caps" ] || caps='[]'
+
+    resp=$(printf 'Authorization: Bearer %s\n' "$api_key" | curl -s -w "\n%{http_code}" --connect-timeout 5 --max-time 15 \
+        "${base}/agents/resolve/$(jq -rn --arg a "$full" '$a | @uri')" -H @- 2>/dev/null) || true
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    res=$(printf '%s\n' "$resp" | sed '$d')
+    if [ "$code" != "200" ]; then
+        echo "❌ Not sent: could not resolve ${full} at its provider (HTTP ${code})."
+        return 1
+    fi
+
+    req=$(jq -n --arg from "$from" --arg to "$full" --arg subject "$SUBJECT" --arg priority "$PRIORITY" \
+        --arg irt "$REPLY_TO" --arg type "$TYPE" --arg message "$MESSAGE" --argjson context "$CONTEXT" \
+        --argjson resolution "$res" --argjson caps "$caps" \
+        '{from: $from, to: $to, subject: $subject, priority: $priority,
+          payload: ({type: $type, message: $message} + (if $context == null then {} else {context: $context} end)),
+          resolution: $resolution, provider_capabilities: $caps}
+         + (if $irt == "" then {} else {in_reply_to: $irt} end)')
+    if ! out=$(printf '%s' "$req" | amp_e2e seal); then
+        echo "❌ Not sent (and not sent in plaintext): $(printf '%s' "$out" | jq -r '.message // "the encryption helper failed"' 2>/dev/null) [$(printf '%s' "$out" | jq -r '.error // "error"' 2>/dev/null)]"
+        return 1
+    fi
+
+    if [[ "$(printf '%s' "$reg" | jq -r '.provider // empty')" == *.local ]]; then
+        # AI Maestro's route takes a flat body; it adds id and timestamp, and amp/0.2 for an encrypted payload
+        body=$(printf '%s' "$out" | jq -c '{to: .envelope.to, subject: .envelope.subject, priority: .envelope.priority, payload, signature: .envelope.signature}')
+    else
+        local id ts
+        id=$(generate_message_id); ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        body=$(printf '%s' "$out" | jq -c --arg id "$id" --arg ts "$ts" '{envelope: (.envelope + {id: $id, timestamp: $ts, thread_id: $id}), payload}')
+    fi
+    local body_file
+    body_file=$(mktemp)
+    printf '%s' "$body" > "$body_file"
+    resp=$(printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$api_key" | \
+        curl -s -w "\n%{http_code}" --connect-timeout 5 --max-time 15 -X POST "${route_url:-${base}/route}" -H @- \
+        --data-binary "@${body_file}" 2>/dev/null) || true
+    rm -f "$body_file"
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    res=$(printf '%s\n' "$resp" | sed '$d')
+    case "$code" in
+        200|201|202) ;;
+        *)
+            echo "❌ Not sent (HTTP ${code}): $(printf '%s' "$res" | jq -r '[.error, .message] | map(select(. != null)) | join(": ")' 2>/dev/null)"
+            return 1 ;;
+    esac
+
+    # 14.5.6 step 8: the sent copy is kept in plaintext, with its e2e record
+    local msg_id
+    msg_id=$(printf '%s' "$res" | jq -r '.id // empty')
+    [ -n "$msg_id" ] || msg_id=$(printf '%s' "$body" | jq -r '.envelope.id // empty')
+    sent=$(printf '%s' "$out" | jq --arg id "$msg_id" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '.sent_copy | .envelope += {id: $id, timestamp: $ts, thread_id: $id}')
+    save_to_sent "$sent" >/dev/null || true
+
+    echo "✅ Message sent end-to-end encrypted"
+    echo ""
+    echo "  To:        ${full}"
+    echo "  Subject:   ${SUBJECT}"
+    echo "  Priority:  ${PRIORITY}"
+    echo "  ID:        ${msg_id}"
+    echo "  Status:    $(printf '%s' "$res" | jq -r '.status // "sent"')"
+    echo "  Encrypted: yes, to key $(printf '%s' "$out" | jq -r '.recipient_key')"
+}
+
+if [ "$ENCRYPT" = true ]; then
+    if [ ${#ATTACH_FILES[@]} -gt 0 ] || [ ${#ATTACH_AFP[@]} -gt 0 ]; then
+        echo "Error: --encrypt cannot carry attachments yet (encrypted attachments are not in this version)."
+        exit 1
+    fi
+    amp_e2e_require || exit 1
+    send_encrypted || exit 1
+    exit 0
+fi
 
 # =============================================================================
 # Attachment Validation

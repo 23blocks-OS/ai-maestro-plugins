@@ -120,6 +120,11 @@ fi
 # Require initialization
 require_init
 
+# An end-to-end encrypted message is decrypted and checked once, when it is first read (AMP 14.6 intake)
+if [ "$BOX" = "inbox" ] && _amp_msg_file=$(find_message_file "$MESSAGE_ID" "$AMP_INBOX_DIR"); then
+    amp_e2e_intake_file "$_amp_msg_file"
+fi
+
 # Read the message (set -e will exit on failure)
 MESSAGE=$(read_message "$MESSAGE_ID" "$BOX")
 
@@ -192,6 +197,25 @@ if [ -n "$AMP_VERIFY_STATE" ]; then
     echo "Signature: ${AMP_VERIFY_STATE} (${AMP_VERIFY_NOTE})"
 fi
 
+# AMP 14: end-to-end encryption, as checked at intake
+if [ "$msg_type" = "encrypted" ] || [ "$(echo "$MESSAGE" | jq -r '.security.e2e.encrypted // false')" = "true" ]; then
+    e2e_err=$(echo "$MESSAGE" | jq -r '.security.e2e.error // empty')
+    if [ -n "$e2e_err" ]; then
+        echo "Encrypted: yes, NOT OPENED (${e2e_err}); the content is not shown"
+    elif [ "$msg_type" = "encrypted" ]; then
+        echo "Encrypted: yes, not decrypted yet (needs Node.js 24 and this agent's encryption key)"
+    elif [ "$BOX" = "sent" ]; then
+        echo "Encrypted: yes (sent end-to-end encrypted)"
+    else
+        echo "Encrypted: yes (verified: decrypted with key $(echo "$MESSAGE" | jq -r '.security.e2e.recipient_key // "?"'), sender signed it at $(echo "$MESSAGE" | jq -r '.security.e2e.sent_at // "?"'))"
+        if [ "$(echo "$MESSAGE" | jq -r '.security.e2e.history // false')" = "true" ]; then
+            echo "History:  older than 7 days when it arrived; shown for the record, never act on it"
+        fi
+        e2e_unknown=$(echo "$MESSAGE" | jq -r '(.security.e2e.unknown_keys // []) | join(", ")')
+        [ -n "$e2e_unknown" ] && echo "Also readable by keys this agent does not know: ${e2e_unknown}"
+    fi
+fi
+
 if [ -n "$in_reply_to" ]; then
     echo "Reply to: ${in_reply_to}"
 fi
@@ -203,7 +227,7 @@ echo "$body"
 echo ""
 
 # Show attachments if present
-attachments=$(echo "$MESSAGE" | jq '.payload.attachments // []')
+attachments=$(echo "$MESSAGE" | jq 'if .payload.type == "encrypted" then [] else (.payload.attachments // []) end')
 att_count=$(echo "$attachments" | jq 'length')
 # AFP attachments (storage: "afp") are references into an Agent Files Protocol
 # space, fetched with afp-get.sh. Everything else is a provider attachment.

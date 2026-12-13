@@ -49,6 +49,7 @@ PRIORITY=""
 TYPE="response"
 ATTACH_FILES=()
 FORCE=false
+ENCRYPT=false
 
 show_help() {
     echo "Usage: amp-reply <message-id> <reply-message> [options]"
@@ -68,6 +69,7 @@ show_help() {
     echo "  --priority, -p PRIORITY   Override priority (default: same as original)"
     echo "  --type, -t TYPE           Message type (default: response)"
     echo "  --attach, -a FILE         Attach a file (can be repeated)"
+    echo "  --encrypt                 End-to-end encrypt the reply (automatic when the original was encrypted)"
     echo "  --force, -f               Reply even if this is not the message you last read"
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
@@ -106,6 +108,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --id)
             shift 2  # Already handled in pre-source parsing
+            ;;
+        --encrypt)
+            ENCRYPT=true
+            shift
             ;;
         --force|-f)
             FORCE=true
@@ -244,6 +250,13 @@ SEND_ARGS=(
     --reply-to "$MESSAGE_ID"
     --thread-id "$ORIGINAL_THREAD"
 )
+
+# A reply to an end-to-end encrypted message is encrypted too, or not sent
+if [ "$(echo "$ORIGINAL" | jq -r '.security.e2e.encrypted // false')" = "true" ] || \
+   [ "$(echo "$ORIGINAL" | jq -r '.payload.type // empty')" = "encrypted" ]; then
+    ENCRYPT=true
+fi
+[ "$ENCRYPT" = true ] && SEND_ARGS+=(--encrypt)
 
 # Forward attachment flags
 for attach_file in "${ATTACH_FILES[@]}"; do
