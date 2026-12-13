@@ -933,9 +933,8 @@ else
     # ==========================================================================
     # External Delivery (via provider)
     # ==========================================================================
-    # External providers use the full AMP envelope format (not the flat body
-    # used by AI Maestro's /api/v1/route). The message is re-signed with the
-    # agent's external address before sending.
+    # External providers take the same flat /v1/route body as AI Maestro. The
+    # message is re-signed with the agent's external address before sending.
 
     # Check if registered with this provider
     if ! is_registered "$ROUTE"; then
@@ -970,8 +969,17 @@ else
     # Add signature to message
     MESSAGE_JSON=$(echo "$MESSAGE_JSON" | jq --arg sig "$SIGNATURE" '.envelope.signature = $sig')
 
-    # Send full AMP envelope to external provider (strip internal metadata/local fields)
-    EXT_SEND_BODY=$(echo "$MESSAGE_JSON" | jq 'del(.metadata, .local)')
+    # REST /v1/route takes the flat body and the provider builds the envelope (AMP 08, "Request Format
+    # Variants"); {envelope, payload} is only for provider-to-provider federation
+    EXT_SEND_BODY=$(echo "$MESSAGE_JSON" | jq '{
+        to: .envelope.to,
+        subject: .envelope.subject,
+        priority: (.envelope.priority // "normal"),
+        in_reply_to: (.envelope.in_reply_to // null),
+        thread_id: (.envelope.thread_id // null),
+        payload: (.payload | if .attachments then .attachments = [.attachments[] | del(.local_path)] else . end),
+        signature: .envelope.signature
+    }')
     EXT_SEND_URL="${ROUTE_URL:-${API_URL}/v1/route}"
     RESPONSE=$(curl -s -w "\n%{http_code}" --connect-timeout 5 --max-time 15 \
         -X POST "${EXT_SEND_URL}" \
