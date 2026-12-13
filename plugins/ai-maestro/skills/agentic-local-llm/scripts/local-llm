@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# local-llm: wrapper. Puts the agent's gateway key into the command's environment
+# from the AI Maestro vault, so the key is never seen or printed.
+# Usage: local-llm status | ask | vision | classify | extract | summarize  (see --help)
+set -euo pipefail
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do   # follow symlinks (installed as ~/.local/bin/local-llm)
+  dir="$(cd "$(dirname "$src")" && pwd)"; src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+here="$(cd "$(dirname "$src")" && pwd)"
+py="${LOCAL_LLM_PYTHON:-python3}"
+
+if [ -n "${LOCAL_AI_GATEWAY_KEY:-}" ] || ! command -v aim-secret >/dev/null 2>&1; then
+  exec "$py" -I "$here/local_llm.py" "$@"
+fi
+
+if ! aim-secret has LOCAL_AI_GATEWAY_KEY >/dev/null 2>&1; then
+  if [ "${1:-}" = "status" ]; then exec "$py" -I "$here/local_llm.py" status; fi
+  echo "local-llm: no LOCAL_AI_GATEWAY_KEY in your vault. Ask the person to store one:" >&2
+  echo "  aim-secret request LOCAL_AI_GATEWAY_KEY --note \"local inference gateway\"" >&2
+  exit 5
+fi
+exec aim-secret exec --use LOCAL_AI_GATEWAY_KEY -- "$py" -I "$here/local_llm.py" "$@"
