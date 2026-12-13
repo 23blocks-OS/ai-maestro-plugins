@@ -1118,6 +1118,68 @@ _amp_register_request_once() {
 }
 
 # =============================================================================
+# Claim key: a fresh API key for a signed one-time challenge (AMP spec 15, claim-key:v1)
+# =============================================================================
+# POST {apiUrl}/v1/auth/claim-key/challenge {address} -> {address, nonce, sign, expires_at}
+# This agent builds "amp-claim-key:v1|<address>|<nonce>" itself, signs it only when it equals
+# the provider's `sign` and the address is its own, then
+# POST {apiUrl}/v1/auth/claim-key {address, nonce, signature} -> {address, api_key}
+# and writes api_key into the registration file (mode 600). The key is never printed.
+#
+# amp_claim_key <registration file>     returns 0 when the new key is stored
+amp_claim_key() {
+    local reg_file="$1" api address resp code body nonce sign sig key tmp
+    [ -f "$reg_file" ] || { echo "Error: no registration file ${reg_file}" >&2; return 1; }
+    api=$(jq -r '.apiUrl // empty' "$reg_file" 2>/dev/null) || api=""
+    address=$(jq -r '.address // empty' "$reg_file" 2>/dev/null | tr '[:upper:]' '[:lower:]') || address=""
+    # apiUrl has no /v1 (older local files may): strip it, then append /v1/...
+    api="${api%/}"; api="${api%/v1}"
+    if [ -z "$api" ] || ! [[ "$address" =~ ^[a-z0-9._-]+@[a-z0-9.-]+$ ]]; then
+        echo "Error: ${reg_file} has no usable apiUrl or address" >&2
+        return 1
+    fi
+
+    resp=$(_amp_register_post "${api}/v1/auth/claim-key/challenge" "$(jq -cn --arg a "$address" '{address: $a}')" "")
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    body=$(printf '%s\n' "$resp" | sed '$d')
+    if [ "$code" != "200" ]; then
+        echo "Error: the provider refused the challenge (HTTP ${code}: $(printf '%s' "$body" | jq -r '[.error, .message] | map(select(. != null)) | join(": ")' 2>/dev/null))" >&2
+        return 1
+    fi
+    nonce=$(printf '%s' "$body" | jq -r '.nonce // empty' 2>/dev/null) || nonce=""
+    sign=$(printf '%s' "$body" | jq -j '.sign // empty' 2>/dev/null) || sign=""
+    if [ "$(printf '%s' "$body" | jq -r '.address // empty' 2>/dev/null)" != "$address" ] || \
+       ! [[ "$nonce" =~ ^[A-Za-z0-9_-]{22,86}$ ]] || \
+       [ "$sign" != "amp-claim-key:v1|${address}|${nonce}" ]; then
+        echo "Error: the challenge is not for ${address} or not in the claim-key:v1 form. Nothing was signed." >&2
+        return 1
+    fi
+    sig=$(sign_message "amp-claim-key:v1|${address}|${nonce}" 2>/dev/null)
+    [ -n "$sig" ] || { echo "Error: could not sign the challenge with this agent's key (needs OpenSSL 3)" >&2; return 1; }
+
+    resp=$(_amp_register_post "${api}/v1/auth/claim-key" \
+        "$(jq -cn --arg a "$address" --arg n "$nonce" --arg s "$sig" '{address: $a, nonce: $n, signature: $s}')" "")
+    code=$(printf '%s\n' "$resp" | tail -n1)
+    body=$(printf '%s\n' "$resp" | sed '$d')
+    if [ "$code" != "200" ]; then
+        # Print only the error code and message, never the body
+        echo "Error: the provider refused the claim (HTTP ${code}: $(printf '%s' "$body" | jq -r '[.error, .message] | map(select(. != null)) | join(": ")' 2>/dev/null))" >&2
+        return 1
+    fi
+    key=$(printf '%s' "$body" | jq -r --arg a "$address" 'if .address == $a then .api_key // empty else empty end' 2>/dev/null) || key=""
+    [ -n "$key" ] || { echo "Error: the provider answered without an API key for ${address}" >&2; return 1; }
+
+    # mktemp makes the file 0600; the key reaches jq through the environment, not argv (ps shows argv)
+    tmp=$(mktemp "${reg_file}.XXXXXX") || return 1
+    if ! { AMP_CLAIMED_KEY="$key" jq '.apiKey = env.AMP_CLAIMED_KEY | .keyClaimedAt = (now | todate)' "$reg_file" > "$tmp" 2>/dev/null && \
+           [ -s "$tmp" ] && chmod 600 "$tmp" && mv "$tmp" "$reg_file"; }; then
+        rm -f "$tmp"
+        echo "Error: the new API key could not be written to ${reg_file}, and the provider has already replaced the old one. Run amp-claim-key again." >&2
+        return 1
+    fi
+}
+
+# =============================================================================
 # End-to-end encryption (AMP spec 14, e2ee:v1)
 # =============================================================================
 # The crypto runs in amp-e2e.mjs, a bundled copy of the AMP SDK core that needs

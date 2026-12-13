@@ -27,7 +27,8 @@ amp-prune.sh [--days N] [--apply] [--include-unread]            # remove old rea
 amp-identity.sh [--json]                                        # your address and keys
 amp-status.sh                                                   # identity plus external registrations
 amp-init.sh --auto | --name <name> [--tenant <org>]             # first time only
-amp-register.sh --provider <domain> --user-key <uk_...> [--name <name>]
+amp-register.sh --provider <domain> --user-key <uk_...> [--name <name>] [--key-delivery claim]
+amp-claim-key.sh --provider <domain>                            # new API key for a signed challenge; replaces the old one
 amp-fetch.sh [--provider <domain>]                              # pull from external providers
 amp-encryption.sh setup | status                                # your end-to-end encryption key (Node.js 24)
 ```
@@ -76,6 +77,7 @@ Old messages and attachments do not expire by themselves. `amp-prune.sh` lists w
 | Lists several agents and asks which | Rerun with `--id <uuid>` from that list |
 | "Not registered with provider" | `amp-register.sh --provider <p> --user-key <k>` (ask the user for the key) |
 | "Authentication failed" | The user needs a new User Key from the provider dashboard |
+| API key lost, leaked or rejected (`unauthorized`) | `amp-claim-key.sh --provider <p>`, when the provider supports claim-key:v1. Needs no key from the user |
 | External messages not arriving | `amp-fetch.sh` |
 | An agent's `amp-*.sh` commands stop at a permission prompt | Allow-list them; see [references/setup.md](references/setup.md) |
 

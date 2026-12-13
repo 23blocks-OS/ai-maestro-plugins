@@ -70,6 +70,7 @@ API_URL=""
 USER_KEY=""
 MAKE_PRIMARY=false
 FORCE=false
+KEY_DELIVERY="response"
 
 show_help() {
     echo "Usage: amp-register --provider <provider> --user-key <key> [options]"
@@ -94,6 +95,9 @@ show_help() {
     echo "                            http://localhost:23000 gives a 404 that reads"
     echo "                            like the provider is down."
     echo "                            Correct: http://localhost:23000/api"
+    echo "  --key-delivery MODE       response (default): the API key comes in the registration answer"
+    echo "                            claim: no key in the answer; this agent then claims one by signing"
+    echo "                            a one-time challenge with its own key (provider needs claim-key:v1)"
     echo "  --force, -f               Re-register even if already registered"
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
@@ -111,6 +115,9 @@ show_help() {
     echo "  # Self-hosted AI Maestro — note the /api on the URL"
     echo "  amp-register --provider aimaestro.local --tenant myorg \\"
     echo "               --api-url http://localhost:23000/api"
+    echo ""
+    echo "  # No API key in the answer: claim it with this agent's key"
+    echo "  amp-register -p amp.example.com -k uk_xxx --key-delivery claim"
     echo ""
     echo "  # Legacy: Provider without user key auth"
     echo "  amp-register -p myprovider.com -t mycompany"
@@ -146,6 +153,10 @@ while [[ $# -gt 0 ]]; do
             MAKE_PRIMARY=true
             shift
             ;;
+        --key-delivery)
+            KEY_DELIVERY="$2"
+            shift 2
+            ;;
         --id)
             shift 2  # Already handled in pre-source parsing
             ;;
@@ -168,6 +179,11 @@ if [ -z "$PROVIDER" ]; then
     show_help
     exit 1
 fi
+
+case "$KEY_DELIVERY" in
+    response|claim) ;;
+    *) echo "Error: --key-delivery must be response or claim"; exit 1 ;;
+esac
 
 # Normalize provider name for lookups
 PROVIDER_LOWER=$(echo "$PROVIDER" | tr '[:upper:]' '[:lower:]')
@@ -278,6 +294,10 @@ else
     AUTH_HEADER=""
 fi
 
+if [ "$KEY_DELIVERY" = "claim" ]; then
+    REG_REQUEST=$(printf '%s' "$REG_REQUEST" | jq -c '. + {key_delivery: "claim"}')
+fi
+
 # Send registration request
 echo "Sending registration request..."
 # A name that is already registered there may need a proof of this agent's key
@@ -296,10 +316,18 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
     SHORT_ADDRESS=$(echo "$BODY" | jq -r '.short_address // .shortAddress // empty')
     RESP_TENANT=$(echo "$BODY" | jq -r '.tenant // empty')
 
+    # With --key-delivery claim the answer carries no key (AMP 15.5); it is claimed below
+    CLAIM_KEY=false
     if [ -z "$API_KEY" ]; then
-        echo "Error: Provider did not return API key"
-        echo "Response: $BODY"
-        exit 1
+        if [ "$KEY_DELIVERY" = "claim" ] && [ "$(echo "$BODY" | jq -r '.key_delivery // empty')" = "claim" ]; then
+            CLAIM_KEY=true
+        else
+            echo "Error: Provider did not return API key"
+            echo "Response: $BODY"
+            exit 1
+        fi
+    elif [ "$KEY_DELIVERY" = "claim" ]; then
+        echo "  The provider does not support claim-key:v1 and sent the API key in its answer; storing it."
     fi
 
     # Use tenant from response if available (for user key auth)
@@ -322,9 +350,14 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
     # Save registration
     ensure_amp_dirs
 
+    # Re-registering with claim leaves the provider's existing key valid (AMP 15.5): keep it until a claim replaces it
+    if [ "$CLAIM_KEY" = true ] && [ -f "$REG_FILE" ] && [ "$(jq -r '.address // empty' "$REG_FILE" 2>/dev/null)" = "$ADDRESS" ]; then
+        API_KEY=$(jq -r '.apiKey // empty' "$REG_FILE" 2>/dev/null) || API_KEY=""
+    fi
+
     # Create the file 0600 first: it holds the provider API key.
     ( umask 077; : > "$REG_FILE" )
-    jq -n \
+    AMP_REG_API_KEY="$API_KEY" jq -n \
         --arg provider "$PROVIDER_LOWER" \
         --arg apiUrl "$API_URL" \
         --arg routeUrl "$ROUTE_URL" \
@@ -332,7 +365,6 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
         --arg tenant "$TENANT" \
         --arg address "$ADDRESS" \
         --arg shortAddress "$SHORT_ADDRESS" \
-        --arg apiKey "$API_KEY" \
         --arg providerAgentId "$AGENT_ID" \
         --arg fingerprint "$AMP_FINGERPRINT" \
         --arg registeredAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -344,7 +376,7 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
             tenant: $tenant,
             address: $address,
             shortAddress: $shortAddress,
-            apiKey: $apiKey,
+            apiKey: env.AMP_REG_API_KEY,
             providerAgentId: $providerAgentId,
             fingerprint: $fingerprint,
             registeredAt: $registeredAt
@@ -352,6 +384,16 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
 
     # Secure the registration file (contains API key)
     chmod 600 "$REG_FILE"
+
+    CLAIM_FAILED=false
+    if [ "$CLAIM_KEY" = true ]; then
+        echo "Claiming the API key with this agent's key..."
+        if amp_claim_key "$REG_FILE"; then
+            echo "  API key claimed and stored in ${REG_FILE}"
+        else
+            CLAIM_FAILED=true
+        fi
+    fi
 
     # Prove it actually landed before announcing success.
     #
@@ -424,6 +466,13 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
     # Update IDENTITY.md with new address
     echo "Updating identity file..."
     update_identity_file > /dev/null
+
+    if [ "$CLAIM_FAILED" = true ]; then
+        echo ""
+        echo "The agent is registered, but this run could not claim its API key. Claim it with:"
+        echo "  amp-claim-key --provider ${PROVIDER_LOWER}"
+        exit 1
+    fi
 
     echo ""
     echo "✅ Registration successful!"
