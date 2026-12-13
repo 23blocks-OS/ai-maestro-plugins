@@ -68,6 +68,7 @@ TENANT=""
 NAME=""
 API_URL=""
 USER_KEY=""
+MAKE_PRIMARY=false
 FORCE=false
 
 show_help() {
@@ -81,7 +82,9 @@ show_help() {
     echo "Authentication (one of):"
     echo "  --user-key, -k KEY        User Key from provider dashboard (e.g., uk_xxx)"
     echo "  --token TOKEN             Alias for --user-key"
-    echo "  --tenant, -t TENANT       Organization name (legacy, for providers without user keys)"
+    echo "  --tenant, -t TENANT       Organization name (also sent with --user-key when the provider needs it)"
+    echo "  --primary                 Make this address the agent's primary address in config.json"
+    echo "                            (default: only when the current primary belongs to no other registration)"
     echo ""
     echo "Options:"
     echo "  --name, -n NAME           Agent name (default: from local config)"
@@ -137,6 +140,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --force|-f)
             FORCE=true
+            shift
+            ;;
+        --primary)
+            MAKE_PRIMARY=true
             shift
             ;;
         --id)
@@ -242,15 +249,16 @@ PUBLIC_KEY_PEM=$(cat "${AMP_KEYS_DIR}/public.pem")
 
 # Build registration request based on auth method
 if [ -n "$USER_KEY" ]; then
-    # User Key auth: tenant comes from the key, not the request
+    # User Key auth: the key names the tenant, but some providers also require it in the body
     REG_REQUEST=$(jq -n \
         --arg name "$NAME" \
+        --arg tenant "$TENANT" \
         --arg publicKey "$PUBLIC_KEY_PEM" \
         '{
             name: $name,
             public_key: $publicKey,
             key_algorithm: "Ed25519"
-        }')
+        } + (if $tenant != "" then {tenant: $tenant} else {} end)')
 
     # Build auth header
     AUTH_HEADER="Authorization: Bearer ${USER_KEY}"
@@ -374,10 +382,26 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
     # object and would drop agent.id, fingerprint and createdAt — the exact
     # class of damage that made the old load_config auto-fix destructive.
     #
-    # Note for multi-provider agents: config.json carries ONE address, so this
-    # reflects the most recent registration. registrations/ keeps the full
-    # per-provider detail, and that is the authoritative list.
-    if [ -f "$AMP_CONFIG" ]; then
+    # Note for multi-provider agents: config.json carries ONE address.
+    # registrations/ keeps the full per-provider detail, and that is the authoritative list.
+    # An extra registration never replaces a primary address that another registration holds,
+    # unless --primary asks for it
+    _keep_primary=false
+    if [ "$MAKE_PRIMARY" != true ] && [ -f "$AMP_CONFIG" ]; then
+        _cur_addr=$(jq -r '.agent.address // empty' "$AMP_CONFIG" 2>/dev/null)
+        if [ -n "$_cur_addr" ] && [ "$_cur_addr" != "$ADDRESS" ]; then
+            for _rf in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+                [ -f "$_rf" ] || continue
+                if [ "$(jq -r '.address // empty' "$_rf" 2>/dev/null)" = "$_cur_addr" ]; then
+                    _keep_primary=true
+                    break
+                fi
+            done
+        fi
+    fi
+    if [ "$_keep_primary" = true ]; then
+        echo "  Primary address unchanged: ${_cur_addr} (use --primary to switch to ${ADDRESS})"
+    elif [ -f "$AMP_CONFIG" ]; then
         _cfg_tmp=$(mktemp)
         trap 'rm -f "$_cfg_tmp"' EXIT
         if jq \
