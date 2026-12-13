@@ -142,11 +142,12 @@ for provider in "${PROVIDERS[@]}"; do
     API_KEY=$(echo "$REGISTRATION" | jq -r '.apiKey')
     EXTERNAL_ADDRESS=$(echo "$REGISTRATION" | jq -r '.address')
 
-    # Use explicit fetchUrl from registration if available, otherwise derive from apiUrl
-    # All providers use the same AMP standard: GET /v1/messages/pending
+    # Use explicit fetchUrl from registration if available, otherwise the provider's API base
+    # (AMP standard: GET /v1/messages/pending; a local provider's apiUrl already ends in /v1)
+    API_BASE=$(amp_registration_base "$REGISTRATION")
     FETCH_ENDPOINT=$(echo "$REGISTRATION" | jq -r '.fetchUrl // empty')
     if [ -z "$FETCH_ENDPOINT" ]; then
-        FETCH_ENDPOINT="${API_URL}/v1/messages/pending"
+        FETCH_ENDPOINT="${API_BASE}/messages/pending"
     fi
 
     if [ "$VERBOSE" = true ]; then
@@ -156,11 +157,12 @@ for provider in "${PROVIDERS[@]}"; do
         echo "  Address: ${EXTERNAL_ADDRESS}"
     fi
 
-    # Fetch messages from provider
+    # Fetch messages from provider. A provider that cannot be reached is reported (HTTP 000) and the next
+    # one is still polled: under set -e a failing curl used to end the whole run here.
     RESPONSE=$(curl -s -w "\n%{http_code}" --connect-timeout 5 --max-time 15 \
         -X GET "${FETCH_ENDPOINT}" \
         -H "Authorization: Bearer ${API_KEY}" \
-        -H "Accept: application/json" 2>&1)
+        -H "Accept: application/json" 2>&1) || true
 
     HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
     BODY=$(echo "$RESPONSE" | sed '$d')
@@ -201,8 +203,16 @@ for provider in "${PROVIDERS[@]}"; do
                 continue
             fi
 
-            # security is this receiver's record, never one the message brings along
-            msg=$(echo "$msg" | jq -c 'del(.security, .received_encrypted)')
+            # What the provider says it checked (AMP 07 "Security Metadata", 04 "Stored Message Format"): kept
+            # apart and only shown, never taken as this receiver's own check
+            prov_sec=$(echo "$msg" | jq -c '(.security // .local.security) | objects' 2>/dev/null) || prov_sec=""
+            # security is this receiver's record, never one the message brings along. From a provider other
+            # than the local one, so is local (except the provider's name for the sender, 04 local.from_name),
+            # and a sender key that comes with the message is never used: the key comes from the sender's provider
+            msg=$(echo "$msg" | jq -c 'del(.security, .received_encrypted)') || continue
+            if [[ "$provider" != *.local ]]; then
+                msg=$(echo "$msg" | jq -c 'del(.sender_public_key) | .local = (((.local | objects | .from_name | strings) // null) as $n | if $n then {from_name: $n} else null end) | if .local == null then del(.local) else . end') || continue
+            fi
             msg_encrypted=false
             [ "$(echo "$msg" | jq -r '.payload.type // empty')" = "encrypted" ] && msg_encrypted=true
             # Untrusted until intake opens it (intake rewrites security on success or failure)
@@ -235,35 +245,14 @@ for provider in "${PROVIDERS[@]}"; do
                  [[ "$msg_from_provider" == *".$provider" ]]; }; then
                 sig_valid="true"
             elif [ -n "$signature" ]; then
-                # Different provider or unknown: attempt local verification
-                sender_addr=$(echo "$msg" | jq -r '.envelope.from // empty')
-                sender_name="${sender_addr%%@*}"
-                # Look up sender UUID from .index.json for key resolution
-                _sender_uuid=$(_index_lookup "$sender_name" 2>/dev/null) || true
-                if [ -n "$_sender_uuid" ]; then
-                    sender_pubkey="${AMP_AGENTS_BASE}/${_sender_uuid}/keys/public.pem"
-                else
-                    sender_pubkey="${AMP_AGENTS_BASE}/${sender_name}/keys/public.pem"
+                # Different provider: verify with the sender's key, from this machine, the pin store or, at
+                # first contact, the sender's own provider (amp_verify_message)
+                amp_verify_message "$(echo "$msg" | jq -c 'del(.local)')" 2>/dev/null || true
+                if [ "$AMP_VERIFY_STATE" = "VERIFIED" ]; then
+                    sig_valid="true"
+                elif [ "$AMP_VERIFY_STATE" != "UNVERIFIED" ] && [ "$VERBOSE" = true ]; then
+                    echo "    ⚠️  ${AMP_VERIFY_STATE} for ${msg_id}: ${AMP_VERIFY_NOTE}"
                 fi
-
-                if [ -f "$sender_pubkey" ]; then
-                    # Reconstruct canonical signing data and verify
-                    v_to=$(echo "$msg" | jq -r '.envelope.to // empty')
-                    v_subj=$(echo "$msg" | jq -r '.envelope.subject // empty')
-                    v_pri=$(echo "$msg" | jq -r '.envelope.priority // "normal"')
-                    v_reply=$(echo "$msg" | jq -r '.envelope.in_reply_to // ""')
-                    v_phash=$(echo "$msg" | jq -cS '.payload' | tr -d '\n' | $OPENSSL_BIN dgst -sha256 -binary 2>/dev/null | base64 | tr -d '\n')
-                    v_sdata="${sender_addr}|${v_to}|${v_subj}|${v_pri}|${v_reply}|${v_phash}"
-
-                    if verify_signature "$v_sdata" "$signature" "$sender_pubkey"; then
-                        sig_valid="true"
-                    else
-                        if [ "$VERBOSE" = true ]; then
-                            echo "    ⚠️  Signature verification failed for ${msg_id}"
-                        fi
-                    fi
-                fi
-                # No public key available — accept but mark unverified
             fi
 
             # Apply security module if available (an encrypted message is checked and scanned at intake, below)
@@ -278,13 +267,14 @@ for provider in "${PROVIDERS[@]}"; do
                 --arg provider "$provider" \
                 --arg method "fetch" \
                 --arg sigVerified "$sig_valid" \
+                --argjson provSec "${prov_sec:-null}" \
                 '.local = (.local // {}) + {
                     received_at: $receivedAt,
                     fetched_from: $provider,
                     delivery_method: $method,
                     signature_verified: ($sigVerified == "true"),
                     status: "unread"
-                }')
+                } + (if $provSec then {provider_security: ($provSec + {provider: $provider})} else {} end)')
 
             # Save to inbox (use sender subdirectory)
             from_addr=$(echo "$msg" | jq -r '.envelope.from')
@@ -324,7 +314,7 @@ for provider in "${PROVIDERS[@]}"; do
             # Acknowledge receipt on provider (AMP standard: DELETE /v1/messages/pending/:id)
             if [ "$MARK_AS_FETCHED" = true ]; then
                 # msg_id is validated to [a-zA-Z0-9_-] so safe in path segment
-                curl -s --connect-timeout 3 -X DELETE "${API_URL}/v1/messages/pending/${msg_id}" \
+                curl -s --connect-timeout 3 -X DELETE "${API_BASE}/messages/pending/${msg_id}" \
                     -H "Authorization: Bearer ${API_KEY}" \
                     >/dev/null 2>&1 || true
             fi

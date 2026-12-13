@@ -1194,22 +1194,20 @@ amp_e2e_intake_file() {
         return 0
     fi
     load_config >/dev/null 2>&1 || true
-    local from trust keyfile reg base apikey req res f
+    local from trust keyfile req res
     from=$(jq -r '.envelope.from // empty' "$file")
     trust=$(determine_trust_level "$from" true "${AMP_TENANT:-default}" 2>/dev/null) || trust="external"
     keyfile=$(amp_sender_key_file "$from" 2>/dev/null) || keyfile=""
-    reg=""
-    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do [ -f "$f" ] && { reg=$(cat "$f"); break; }; done
-    base=""; apikey=""
-    if [ -n "$reg" ]; then
-        base=$(amp_registration_base "$reg")
-        apikey=$(printf '%s' "$reg" | jq -r '.apiKey // empty')
+    # Otherwise the key pinned for the sender, or the one the sender's own provider serves (07, 14.3.3). A key that
+    # differs from the pin goes along only so that amp-e2e.mjs fails the message as a key conflict
+    if [ -z "$keyfile" ]; then
+        if amp_remote_sender_key_file "$from" 2>/dev/null; then keyfile="$AMP_SENDER_KEYFILE"
+        elif [ -n "$AMP_SENDER_SERVED" ]; then keyfile=$(amp_identity_key_path "$AMP_SENDER_SERVED")
+        fi
     fi
-    req=$(AMP_E2E_RESOLVE_KEY="$apikey" jq -n --argjson own "$(amp_own_addresses_json)" --arg trust "$trust" --arg keyfile "$keyfile" \
-        --arg url "${base:+${base}/agents/resolve/}" \
+    req=$(jq -n --argjson own "$(amp_own_addresses_json)" --arg trust "$trust" --arg keyfile "$keyfile" \
         '{own_addresses: $own, trust_if_verified: $trust}
-         + (if $keyfile != "" then {sender_key_file: $keyfile} else {} end)
-         + (if $url != "" then {resolve: {url: $url, api_key: $ENV.AMP_E2E_RESOLVE_KEY}} else {} end)')
+         + (if $keyfile != "" then {sender_key_file: $keyfile} else {} end)')
     res=$(printf '%s' "$req" | amp_e2e intake "$file" ${relay:+--relay} 2>/dev/null) || true
     case "$(printf '%s' "$res" | jq -r '.status // empty' 2>/dev/null)" in
         ok)
@@ -1282,7 +1280,7 @@ amp_sender_key_file() {
 # VERIFIED means: signed with the key registered for the sender's address.
 # It does not say the person behind the agent meant it.
 amp_verify_message() {
-    local msg="$1" from to subject priority reply_to sig keyfile hash recorded method
+    local msg="$1" from to subject priority reply_to sig keyfile hash recorded method remote_rc=""
     AMP_VERIFY_STATE="UNVERIFIED"; AMP_VERIFY_NOTE=""
 
     # End to end encrypted (AMP 14): checked once at intake (amp_e2e_intake_file); a reader uses the stored
@@ -1337,6 +1335,18 @@ amp_verify_message() {
     # text cannot be rebuilt here; the server that received it checked it.
     elif [ "$method" != "mesh-forwarded" ]; then
         keyfile=$(amp_sender_key_file "$from" 2>/dev/null) || keyfile=""
+        # Not on this machine and no server check recorded: the key pinned for the sender, or at first contact
+        # the one the sender's own provider serves (never a key the message brings along)
+        if [ -z "$keyfile" ] && [ -z "$recorded" ]; then
+            remote_rc=0
+            amp_remote_sender_key_file "$from" 2>/dev/null || remote_rc=$?
+            keyfile="$AMP_SENDER_KEYFILE"
+            if [ "$remote_rc" = 2 ]; then
+                AMP_VERIFY_STATE="KEY CHANGED"
+                AMP_VERIFY_NOTE="${from} was pinned to key ${AMP_SENDER_PIN}, and its provider now serves ${AMP_SENDER_SERVED}; not verified until your operator confirms the change"
+                return 0
+            fi
+        fi
     fi
 
     # The body as the sender signed it. Delivery adds an empty attachment list and,
@@ -1385,7 +1395,7 @@ amp_verify_message() {
                     fi
                 fi ;;
             bad) AMP_VERIFY_STATE="BAD SIGNATURE"; AMP_VERIFY_NOTE="the server found the signature invalid" ;;
-            *) AMP_VERIFY_NOTE="no registered key for ${from} on this machine" ;;
+            *) AMP_VERIFY_NOTE="no registered key for ${from} on this machine${remote_rc:+, and its provider served none}" ;;
         esac
         return 0
     fi
@@ -1400,6 +1410,7 @@ amp_verify_message() {
         if verify_signature "${from}|${to}|${subject}|${priority}|${reply_to}|${hash}" "$sig" "$keyfile"; then
             AMP_VERIFY_STATE="VERIFIED"; AMP_VERIFY_NOTE="signed with the key registered for ${from}"
             [ -n "$notice_from" ] && AMP_VERIFY_NOTE="a notice from ${notice_from}, signed with its published provider key"
+            [ -n "$remote_rc" ] && AMP_VERIFY_NOTE="signed with the key ${AMP_SENDER_PIN} pinned for ${from}, as its provider served it at first contact"
             return 0
         fi
     done
@@ -1413,6 +1424,14 @@ amp_verify_message() {
     fi
     AMP_VERIFY_STATE="BAD SIGNATURE"
     AMP_VERIFY_NOTE="the signature does not match the key registered for ${from}"
+    if [ -n "$remote_rc" ]; then
+        # Signed with another key: ask the provider again, to tell a key change from a forgery
+        AMP_VERIFY_NOTE="the signature does not match the key ${AMP_SENDER_PIN} pinned for ${from}"
+        if [ -z "$AMP_SENDER_SERVED" ] && { amp_remote_sender_key_file "$from" fresh 2>/dev/null; [ $? = 2 ]; }; then
+            AMP_VERIFY_STATE="KEY CHANGED"
+            AMP_VERIFY_NOTE="${from} was pinned to key ${AMP_SENDER_PIN}, and its provider now serves ${AMP_SENDER_SERVED}; not verified until your operator confirms the change"
+        fi
+    fi
     [ -n "$notice_from" ] && AMP_VERIFY_NOTE="the signature does not match the provider key ${notice_from} publishes"
     return 0
 }
@@ -1428,17 +1447,167 @@ amp_provider_key_file() {
     mkdir -p "$dir"
     case "$p" in
         *.local) doc=$(curl -sf --connect-timeout 3 --max-time 5 "${AMP_MAESTRO_URL}/api/v1/info" 2>/dev/null) ;;
-        *) doc=""
-           for url in "https://${p}/.well-known/agent-messaging.json" "https://api.${p}/.well-known/agent-messaging.json"; do
-               doc=$(curl -sf --proto '=https' --max-redirs 0 --connect-timeout 3 --max-time 5 "$url" 2>/dev/null) || { doc=""; continue; }
-               echo "$doc" | jq -e --arg p "$p" '((.provider // $p) | ascii_downcase | . == $p or endswith("." + $p)) and (.public_key | type == "string")' >/dev/null 2>&1 && break
-               doc=""
-           done ;;
+        *) doc=$(amp_provider_document "$p" public_key) || doc="" ;;
     esac
     if echo "$doc" | jq -er '.public_key // empty' > "${f}.tmp" 2>/dev/null && [ -s "${f}.tmp" ]; then
         mv "${f}.tmp" "$f"; echo "$f"; return 0
     fi
     rm -f "${f}.tmp"; return 1
+}
+
+# A provider's well-known document (AMP 06 discovery, method 2) that has the string field $2: https only, no
+# redirects, and only one that names this provider. Never for a *.local name, localhost or an IP address.
+amp_provider_document() {
+    local p="$1" field="$2" url doc
+    case "$p" in *[!a-z0-9.-]*|""|*.local|localhost|*.localhost|*..*|.*|*.) return 1 ;; esac
+    # The last label must start with a letter: no IP address in any form (127.0.0.1, 0x7f.1, 1.0x7f)
+    [[ "$p" == *.* ]] && [[ "${p##*.}" =~ ^[a-z][a-z0-9-]*$ ]] || return 1
+    for url in "https://${p}/.well-known/agent-messaging.json" "https://api.${p}/.well-known/agent-messaging.json"; do
+        doc=$(curl -sf --proto '=https' --max-redirs 0 --max-filesize 65536 --connect-timeout 3 --max-time 5 "$url" 2>/dev/null) || continue
+        echo "$doc" | jq -e --arg p "$p" --arg f "$field" '((.provider // $p) | ascii_downcase | . == $p or endswith("." + $p)) and (.[$f] | type == "string")' >/dev/null 2>&1 && { echo "$doc"; return 0; }
+    done
+    return 1
+}
+
+# =============================================================================
+# A sender's identity key from its provider (AMP 04 "Signature Verification", 07 "Identity Conflict Detection")
+# =============================================================================
+# The pin store is the one end-to-end encryption keeps (<AMP_DIR>/e2e/pins.json, amp-e2e.mjs): per address, the
+# pinned identity_fingerprint. The key itself is kept next to it, in e2e/identity/, named by its fingerprint.
+# A key is pinned the first time it is resolved (trust on first use) and never replaced here: a provider that
+# later serves another key for the address is a key change, which only the operator can accept.
+# The SHA256 fingerprint of an Ed25519 public key file (as amp-e2e.mjs computes it: over the raw 32 bytes).
+# Fails for anything that is not an Ed25519 key.
+amp_ed25519_fingerprint() {
+    local der
+    der=$($OPENSSL_BIN pkey -pubin -in "$1" -outform DER 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+    [[ "$der" =~ ^302a300506032b6570032100[0-9a-f]{64}$ ]] || return 1
+    echo "SHA256:$($OPENSSL_BIN pkey -pubin -in "$1" -outform DER 2>/dev/null | tail -c 32 | $OPENSSL_BIN dgst -sha256 -binary | base64 | tr -d '\n')"
+}
+
+amp_identity_key_path() {
+    echo "${AMP_DIR}/e2e/identity/$(printf '%s' "${1#SHA256:}" | tr '/+' '_-' | tr -d '=').pem"
+}
+
+# This agent's registration with provider $1 (a tenant-prefixed provider name counts), or nothing.
+amp_registration_for_provider() {
+    local p="$1" f rp
+    [[ "$p" == *.* ]] || return 1
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$f" ] || continue
+        rp=$(jq -r '.provider // empty' "$f" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        if [ "$rp" = "$p" ] || [[ "$rp" == *".$p" ]]; then cat "$f"; return 0; fi
+    done
+    return 1
+}
+
+# Where to resolve address $1: the provider that serves it. With this agent's registration there, its API and
+# key; else the endpoint the provider publishes (06 discovery, https only, no credential). Sets AMP_RESOLVE_URL
+# (ends in /agents/resolve/) and AMP_RESOLVE_KEY.
+amp_resolve_target() {
+    local reg="" f doc ep host
+    AMP_RESOLVE_URL=""; AMP_RESOLVE_KEY=""
+    parse_address "$1"
+    [ -n "$ADDR_PROVIDER" ] || return 1
+    if [ "$ADDR_IS_LOCAL" = true ]; then
+        for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+            [ -f "$f" ] && [[ "$(jq -r '.provider // empty' "$f" 2>/dev/null)" == *.local ]] && { reg=$(cat "$f"); break; }
+        done
+        [ -n "$reg" ] || return 1
+    else
+        reg=$(amp_registration_for_provider "$ADDR_PROVIDER") || reg=""
+    fi
+    if [ -n "$reg" ]; then
+        AMP_RESOLVE_URL="$(amp_registration_base "$reg")/agents/resolve/"
+        AMP_RESOLVE_KEY=$(printf '%s' "$reg" | jq -r '.apiKey // empty')
+        return 0
+    fi
+    doc=$(amp_provider_document "$ADDR_PROVIDER" endpoint) || return 1
+    ep=$(printf '%s' "$doc" | jq -r '.endpoint | select(test("^https://[a-z0-9.-]+(/[!-~]*)?$"))') || return 1
+    host=$(printf '%s' "$ep" | sed -nE 's#^https://([a-z0-9.-]+)(/.*)?$#\1#p')
+    { [ "$host" = "$ADDR_PROVIDER" ] || [[ "$host" == *".$ADDR_PROVIDER" ]]; } || return 1
+    AMP_RESOLVE_URL="${ep%/}/agents/resolve/"
+}
+
+# Resolve address $1 at its provider and keep the key it serves in e2e/identity/. Prints the fingerprint.
+# Short timeouts; a failure is remembered for 10 minutes so a list of messages does not wait on it again.
+amp_resolve_identity_key() {
+    local addr="$1" dir="${AMP_DIR}/e2e/identity" miss resp tmp key fp served file
+    mkdir -p "$dir" && chmod 700 "${AMP_DIR}/e2e" "$dir" 2>/dev/null
+    miss="${dir}/.unresolved-$(sanitize_address_for_path "$addr")"
+    [ -f "$miss" ] && [ -z "$(find "$miss" -mmin +10 2>/dev/null)" ] && return 1
+    if amp_resolve_target "$addr"; then
+        # The API key goes on stdin, never in argv; without one (a published endpoint) https only and no header
+        local proto="=http,https" hdr=""
+        if [ -n "$AMP_RESOLVE_KEY" ]; then hdr="Authorization: Bearer ${AMP_RESOLVE_KEY}"; else proto="=https"; fi
+        resp=$(printf '%s\n' "$hdr" | curl -sf --proto "$proto" --max-redirs 0 --max-filesize 65536 \
+            --connect-timeout 3 --max-time 5 -H @- "${AMP_RESOLVE_URL}$(jq -rn --arg a "$addr" '$a | @uri')" 2>/dev/null) || resp=""
+    fi
+    tmp=$(mktemp "${dir}/.key.XXXXXX")
+    # The answer must be about this address; the key may be PEM or 64 hex characters
+    key=$(printf '%s' "$resp" | jq -r --arg a "$addr" 'select((.address // "") | ascii_downcase == $a) | .public_key // empty' 2>/dev/null)
+    if [[ "$key" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        key=$(printf '%b' "$(printf '302a300506032b6570032100%s' "$key" | sed 's/../\\x&/g')" | $OPENSSL_BIN pkey -pubin -inform DER 2>/dev/null)
+    fi
+    printf '%s\n' "$key" > "$tmp"
+    served=$(printf '%s' "$resp" | jq -r '.fingerprint // empty' 2>/dev/null)
+    if ! fp=$(amp_ed25519_fingerprint "$tmp") || { [ -n "$served" ] && [ "$served" != "$fp" ]; }; then
+        rm -f "$tmp"; touch "$miss"; return 1
+    fi
+    file=$(amp_identity_key_path "$fp")
+    chmod 644 "$tmp"; mv "$tmp" "$file"; rm -f "$miss"
+    echo "$fp"
+}
+
+# Pin fingerprint $2 for address $1 if the address has no pin yet; never replaces a pin. Uses the lock file
+# amp-e2e.mjs uses. Prints the pin the address has afterwards.
+amp_pin_identity() {
+    local addr="$1" fp="$2" pins="${AMP_DIR}/e2e/pins.json" i tmp
+    mkdir -p "${AMP_DIR}/e2e" && chmod 700 "${AMP_DIR}/e2e"
+    for ((i = 0; i < 100; i++)); do
+        ( set -o noclobber; echo "$$" > "${pins}.lock" ) 2>/dev/null && break
+        [ -n "$(find "${pins}.lock" -mmin +1 2>/dev/null)" ] && rm -f "${pins}.lock"
+        sleep 0.05
+    done
+    [ "$i" -lt 100 ] || return 1
+    tmp="${pins}.tmp$$"
+    # A missing or empty store starts empty; one that exists but cannot be read is never replaced
+    local cur='{}'
+    if [ -s "$pins" ]; then cur=$(cat "$pins") || cur=""; fi
+    if [ -n "$cur" ] && ( umask 077; printf '%s' "$cur" | jq -e --arg a "$addr" --arg fp "$fp" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        'if .[$a].identity_fingerprint then . else .[$a] = ((.[$a] // {}) + {identity_fingerprint: $fp, identity_pinned_at: $t}) end' > "$tmp" ); then
+        mv "$tmp" "$pins"
+    else
+        rm -f "$tmp"
+    fi
+    rm -f "${pins}.lock"
+    jq -r --arg a "$addr" '.[$a].identity_fingerprint // empty' "$pins" 2>/dev/null
+}
+
+# The identity key of a sender that has no key on this machine: the pinned one (no network), or at first contact
+# the one its provider serves, which is then pinned. With "fresh", always asks the provider (to tell a key change
+# from a bad signature). Sets AMP_SENDER_KEYFILE (the key file), AMP_SENDER_PIN (the pinned fingerprint) and
+# AMP_SENDER_SERVED (what the provider served, when asked). Returns 1 when no key is known, 2 when the provider serves another key
+# than the pinned one: that key is not pinned and not used.
+amp_remote_sender_key_file() {
+    local addr fp file
+    addr=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    AMP_SENDER_SERVED=""; AMP_SENDER_KEYFILE=""
+    AMP_SENDER_PIN=$(jq -r --arg a "$addr" '.[$a].identity_fingerprint // empty' "${AMP_DIR}/e2e/pins.json" 2>/dev/null)
+    if [ -n "$AMP_SENDER_PIN" ] && [ "${2:-}" != "fresh" ]; then
+        file=$(amp_identity_key_path "$AMP_SENDER_PIN")
+        [ -s "$file" ] && [ "$(amp_ed25519_fingerprint "$file")" = "$AMP_SENDER_PIN" ] && { AMP_SENDER_KEYFILE="$file"; return 0; }
+    fi
+    # AMP_VERIFY_OFFLINE=1 (amp-inbox's list): only what is pinned, no network
+    [ "${AMP_VERIFY_OFFLINE:-}" = 1 ] && return 1
+    fp=$(amp_resolve_identity_key "$addr") || return 1
+    AMP_SENDER_SERVED="$fp"
+    if [ -z "$AMP_SENDER_PIN" ]; then
+        AMP_SENDER_PIN=$(amp_pin_identity "$addr" "$fp")
+        [ -n "$AMP_SENDER_PIN" ] || return 1
+    fi
+    [ "$AMP_SENDER_PIN" = "$fp" ] || return 2
+    AMP_SENDER_KEYFILE=$(amp_identity_key_path "$fp")
 }
 
 # =============================================================================
@@ -1727,8 +1896,9 @@ save_to_inbox() {
     local inbox_sender_dir="${AMP_INBOX_DIR}/${sender_dir}"
     mkdir -p "$inbox_sender_dir"
 
-    # security is the receiver's record, never the sender's (an incoming copy could claim "decrypted, verified")
-    message_json=$(echo "$message_json" | jq 'del(.security, .received_encrypted)')
+    # security is the receiver's record, never the sender's (an incoming copy could claim "decrypted, verified");
+    # a sender key in the message is never used (the key comes from this machine or the sender's provider)
+    message_json=$(echo "$message_json" | jq 'del(.security, .received_encrypted, .sender_public_key)')
     local encrypted=false
     [ "$(echo "$message_json" | jq -r '.payload.type // empty')" = "encrypted" ] && encrypted=true
     # Untrusted until intake opens it (intake rewrites security on success or failure)

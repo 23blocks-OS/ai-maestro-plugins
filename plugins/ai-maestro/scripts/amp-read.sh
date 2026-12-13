@@ -196,6 +196,20 @@ echo "Type:     ${msg_type}"
 if [ -n "$AMP_VERIFY_STATE" ]; then
     echo "Signature: ${AMP_VERIFY_STATE} (${AMP_VERIFY_NOTE})"
 fi
+# What the provider it was fetched from says it checked (AMP 07 "Security Metadata"). Shown only: the check above
+# decides. Not for an encrypted message, where the provider saw only ciphertext (14.6)
+prov_check=$(echo "$MESSAGE" | jq -r 'select(.payload.type != "encrypted" and .security.e2e.encrypted != true)
+    | .local.provider_security // empty | ((.trust_level // .trust // "") | tostring) as $t
+    | if .verified == false or $t == "untrusted" then "Checked by provider \(.provider): signature not verified"
+      elif ($t | IN("", "verified", "external", "org-verified") | not) then empty
+      elif (.verified_at | type) == "string" and (.verified_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$")) then "Checked by provider \(.provider): verified at \(.verified_at)" + (if $t != "" then " (trust: \($t))" else "" end)
+      else empty end' 2>/dev/null) || prov_check=""
+if [ -n "$prov_check" ]; then
+    case "$AMP_VERIFY_STATE" in
+        "BAD SIGNATURE"|"KEY CHANGED") echo "Provider: ${prov_check}; this does not change the failed check above" ;;
+        *) echo "Provider: ${prov_check}" ;;
+    esac
+fi
 
 # AMP 14: end-to-end encryption, as checked at intake
 if [ "$msg_type" = "encrypted" ] || [ "$(echo "$MESSAGE" | jq -r '.security.e2e.encrypted // false')" = "true" ]; then
