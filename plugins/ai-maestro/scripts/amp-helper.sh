@@ -585,7 +585,8 @@ get_identity() {
         local name=$(jq -r '.agent.name // empty' "${AMP_CONFIG}" 2>/dev/null)
         local tenant=$(jq -r '.agent.tenant // empty' "${AMP_CONFIG}" 2>/dev/null)
         local address=$(jq -r '.agent.address // empty' "${AMP_CONFIG}" 2>/dev/null)
-        local fingerprint=$(jq -r '.agent.fingerprint // empty' "${AMP_CONFIG}" 2>/dev/null)
+        local fingerprint
+        fingerprint=$(amp_own_fingerprint)
 
         if [ -n "$name" ]; then
             # Build addresses array with primary
@@ -742,7 +743,7 @@ load_config() {
     AMP_AGENT_NAME=$(jq -r '.agent.name // empty' "${AMP_CONFIG}" 2>/dev/null)
     AMP_TENANT=$(jq -r '.agent.tenant // "default"' "${AMP_CONFIG}" 2>/dev/null)
     AMP_ADDRESS=$(jq -r '.agent.address // empty' "${AMP_CONFIG}" 2>/dev/null)
-    AMP_FINGERPRINT=$(jq -r '.agent.fingerprint // empty' "${AMP_CONFIG}" 2>/dev/null)
+    AMP_FINGERPRINT=$(amp_own_fingerprint)
 
     if [ -z "${AMP_AGENT_NAME}" ]; then
         return 1
@@ -889,12 +890,7 @@ generate_keypair() {
     $OPENSSL_BIN pkey -in "${private_key}" -pubout -out "${public_key}" 2>/dev/null
     chmod 644 "${public_key}"
 
-    # Calculate fingerprint
-    local fingerprint
-    fingerprint=$($OPENSSL_BIN pkey -in "${private_key}" -pubout -outform DER 2>/dev/null | \
-                  $OPENSSL_BIN dgst -sha256 -binary | base64)
-
-    echo "SHA256:${fingerprint}"
+    amp_register_fingerprint "${public_key}"
 }
 
 # Fingerprint of an EXISTING private key, without touching it.
@@ -907,8 +903,9 @@ keypair_fingerprint() {
     local private_key="$1"
     [ -f "$private_key" ] || return 1
     local fingerprint
-    fingerprint=$($OPENSSL_BIN pkey -in "${private_key}" -pubout -outform DER 2>/dev/null | \
-                  $OPENSSL_BIN dgst -sha256 -binary | base64)
+    # Over the raw 32 key bytes (AMP 15.3), the last 32 bytes of the DER SPKI
+    fingerprint=$($OPENSSL_BIN pkey -in "${private_key}" -pubout -outform DER 2>/dev/null | tail -c 32 | \
+                  $OPENSSL_BIN dgst -sha256 -binary | base64 | tr -d '\n')
     [ -n "$fingerprint" ] || return 1
     echo "SHA256:${fingerprint}"
 }
@@ -933,12 +930,7 @@ generate_keypair_to() {
     $OPENSSL_BIN pkey -in "${private_key}" -pubout -out "${public_key}" 2>/dev/null
     chmod 644 "${public_key}"
 
-    # Calculate fingerprint
-    local fingerprint
-    fingerprint=$($OPENSSL_BIN pkey -in "${private_key}" -pubout -outform DER 2>/dev/null | \
-                  $OPENSSL_BIN dgst -sha256 -binary | base64)
-
-    echo "SHA256:${fingerprint}"
+    amp_register_fingerprint "${public_key}"
 }
 
 # Generate UUIDv4 — client-generated, globally unique, no coordination needed
@@ -1018,6 +1010,13 @@ amp_register_fingerprint() {
          $OPENSSL_BIN dgst -sha256 -binary | base64 | tr -d '\n')
     [ -n "$fp" ] || return 1
     echo "SHA256:${fp}"
+}
+
+# This agent's fingerprint, taken from its key. Configs written by earlier versions hold one computed over the DER
+# SPKI instead of the raw key, so the stored value is only the fallback for an agent without a key file.
+amp_own_fingerprint() {
+    amp_register_fingerprint "${AMP_KEYS_DIR}/public.pem" 2>/dev/null || \
+        jq -r '.agent.fingerprint // empty' "${AMP_CONFIG}" 2>/dev/null
 }
 
 _amp_register_post() {

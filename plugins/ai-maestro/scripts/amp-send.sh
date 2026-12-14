@@ -65,6 +65,7 @@ ATTACH_FILES=()
 ATTACH_AFP=()
 AFP_INCLUDE_LINK=false
 ENCRYPT=false
+VIA_PROVIDER=""
 
 show_help() {
     echo "Usage: amp-send <recipient> <subject> <message> [options]"
@@ -99,6 +100,10 @@ show_help() {
     echo "  --encrypt                 End-to-end encrypt (AMP 14): only the recipient can read it."
     echo "                              Refuses, never falls back to plaintext, when the recipient"
     echo "                              cannot receive it. Needs Node.js 24. No attachments yet."
+    echo "  --provider PROVIDER       Send through this registration. An address on a provider this"
+    echo "                              agent is not registered with goes through its own provider,"
+    echo "                              which forwards it (AMP 06); this picks which one when it has"
+    echo "                              several. Not used for a local address or with --encrypt"
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
     echo ""
@@ -162,6 +167,10 @@ while [[ $# -gt 0 ]]; do
         --encrypt)
             ENCRYPT=true
             shift
+            ;;
+        --provider)
+            VIA_PROVIDER="$2"
+            shift 2
             ;;
         --id)
             shift 2  # Already handled in pre-source parsing
@@ -409,6 +418,62 @@ fi
 # Determine routing
 ROUTE=$(get_message_route "$RECIPIENT")
 
+# The registration an external message goes out through. A recipient on a provider this agent is not registered
+# with goes to the agent's own provider, which federates it (AMP 01 "Cross-Provider Messaging", 06 "Cross-Provider
+# Message Flow"). Order: --provider; the recipient's provider; the only external registration; the one holding the
+# primary address. Never the local (.local) provider unless --provider names it.
+send_registration_for() {
+    local route="$1" via f p prov addr candidates=() primary=() all=()
+    via=$(printf '%s' "$VIA_PROVIDER" | tr '[:upper:]' '[:lower:]')
+    if [ -n "$via" ] && [[ ! "$via" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
+        echo "Error: --provider must be a provider name such as example.com" >&2
+        return 1
+    fi
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$f" ] || continue
+        p=$(basename "$f" .json)
+        prov=$(jq -r '.provider // empty' "$f" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        addr=$(jq -r '.address // empty' "$f" 2>/dev/null)
+        all+=("$p ($addr)")
+        if [ -n "$via" ]; then
+            if [ "$p" = "$via" ] || [ "$prov" = "$via" ]; then echo "$p"; return 0; fi
+            continue
+        fi
+        # The registration with the recipient's provider wins (its file name may carry the tenant)
+        if [ "$p" = "$route" ] || [ "$prov" = "$route" ]; then echo "$p"; return 0; fi
+        [[ "$prov" == *.local || "$p" == *.local || "${addr##*@}" == *.local ]] && continue
+        candidates+=("$p")
+        [ -n "$AMP_ADDRESS" ] && [ "$addr" = "$AMP_ADDRESS" ] && primary+=("$p")
+    done
+    if [ -n "$via" ]; then
+        echo "Error: Not registered with provider '${via}' (--provider). This agent's registrations:" >&2
+        for p in "${all[@]}"; do echo "  $p" >&2; done
+        return 1
+    fi
+    if [ ${#candidates[@]} -eq 1 ]; then echo "${candidates[0]}"; return 0; fi
+    if [ ${#primary[@]} -eq 1 ]; then echo "${primary[0]}"; return 0; fi
+    if [ ${#candidates[@]} -eq 0 ]; then
+        {
+            echo "Error: Not registered with provider '${route}'"
+            echo ""
+            echo "To send messages to ${route}, register with it, or with any provider that forwards to it:"
+            echo "  amp-register --provider ${route}"
+        } >&2
+        return 1
+    fi
+    {
+        echo "Error: this agent is not registered with '${route}', and more than one of its providers could forward the message:"
+        for p in "${candidates[@]}"; do echo "  $p ($(jq -r '.address // empty' "${AMP_REGISTRATIONS_DIR}/${p}.json" 2>/dev/null))"; done
+        echo "Choose one with --provider <provider>."
+    } >&2
+    return 1
+}
+
+SEND_PROVIDER="$ROUTE"
+if [ "$ROUTE" != "local" ]; then
+    SEND_PROVIDER=$(send_registration_for "$ROUTE") || exit 1
+fi
+
 # Create the message
 MESSAGE_JSON=$(create_message "$RECIPIENT" "$SUBJECT" "$MESSAGE" "$TYPE" "$PRIORITY" "$REPLY_TO" "$CONTEXT" "$THREAD_ID")
 
@@ -421,20 +486,20 @@ if [ ${#ATTACH_FILES[@]} -gt 0 ]; then
     UPLOAD_API_URL=""
     UPLOAD_API_KEY=""
 
-    # Try local provider registration first (any .local domain)
-    for provider_file in "${AMP_REGISTRATIONS_DIR}"/*.json; do
-        [ -f "$provider_file" ] || continue
-        prov=$(jq -r '.provider // empty' "$provider_file" 2>/dev/null)
-        if [[ "$prov" == *.local ]]; then
-            UPLOAD_API_URL=$(jq -r '.apiUrl // empty' "$provider_file" 2>/dev/null)
-            UPLOAD_API_KEY=$(jq -r '.apiKey // empty' "$provider_file" 2>/dev/null)
-            break
-        fi
-    done
-
-    # Fall back to external provider registration if external route
-    if [ -z "$UPLOAD_API_URL" ] && [ "$ROUTE" != "local" ]; then
-        REG_FILE="${AMP_REGISTRATIONS_DIR}/${ROUTE}.json"
+    # A local message uploads to the local provider (any .local domain); an external one to the provider that
+    # sends it, whose attachment URLs the recipient can reach (AMP 06 "Cross-Provider Attachment URLs")
+    if [ "$ROUTE" = "local" ]; then
+        for provider_file in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+            [ -f "$provider_file" ] || continue
+            prov=$(jq -r '.provider // empty' "$provider_file" 2>/dev/null)
+            if [[ "$prov" == *.local ]]; then
+                UPLOAD_API_URL=$(jq -r '.apiUrl // empty' "$provider_file" 2>/dev/null)
+                UPLOAD_API_KEY=$(jq -r '.apiKey // empty' "$provider_file" 2>/dev/null)
+                break
+            fi
+        done
+    else
+        REG_FILE="${AMP_REGISTRATIONS_DIR}/${SEND_PROVIDER}.json"
         if [ -f "$REG_FILE" ]; then
             UPLOAD_API_URL=$(jq -r '.apiUrl // empty' "$REG_FILE" 2>/dev/null)
             UPLOAD_API_KEY=$(jq -r '.apiKey // empty' "$REG_FILE" 2>/dev/null)
@@ -805,7 +870,7 @@ if [ "$ROUTE" = "local" ]; then
                 AUTO_PROVIDER_NAME=$(echo "$AUTO_REG_BODY" | jq -r '.provider.name // "aimaestro.local"')
                 AUTO_PROVIDER_ENDPOINT=$(echo "$AUTO_REG_BODY" | jq -r '.provider.endpoint // empty')
                 AUTO_ROUTE_URL=$(echo "$AUTO_REG_BODY" | jq -r '.provider.route_url // empty')
-                AUTO_FINGERPRINT=$(jq -r '.agent.fingerprint // .fingerprint // empty' "$AMP_CONFIG" 2>/dev/null)
+                AUTO_FINGERPRINT=$(amp_own_fingerprint)
 
                 if [ -n "$AUTO_API_KEY" ]; then
                     ensure_amp_dirs
@@ -931,17 +996,8 @@ else
     # External providers take the same flat /v1/route body as AI Maestro. The
     # message is re-signed with the agent's external address before sending.
 
-    # Check if registered with this provider
-    if ! is_registered "$ROUTE"; then
-        echo "Error: Not registered with provider '${ROUTE}'"
-        echo ""
-        echo "To send messages to ${ROUTE}, you need to register first:"
-        echo "  amp-register --provider ${ROUTE}"
-        exit 1
-    fi
-
-    # Load registration
-    REGISTRATION=$(get_registration "$ROUTE")
+    # Load the registration chosen above (send_registration_for)
+    REGISTRATION=$(get_registration "$SEND_PROVIDER")
     API_URL=$(echo "$REGISTRATION" | jq -r '.apiUrl')
     API_KEY=$(echo "$REGISTRATION" | jq -r '.apiKey')
     ROUTE_URL=$(echo "$REGISTRATION" | jq -r '.routeUrl // empty')
@@ -995,7 +1051,7 @@ else
 
         DELIVERY_STATUS=$(echo "$BODY" | jq -r '.status // "queued"' 2>/dev/null)
 
-        echo "✅ Message sent via ${ROUTE}"
+        echo "✅ Message sent via ${SEND_PROVIDER}"
         echo ""
         echo "  To:       ${FULL_RECIPIENT}"
         echo "  Subject:  ${SUBJECT}"
