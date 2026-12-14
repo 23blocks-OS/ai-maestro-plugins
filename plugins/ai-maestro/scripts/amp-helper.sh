@@ -1219,8 +1219,10 @@ amp_registration_base() {
     local reg="$1" route api
     route=$(printf '%s' "$reg" | jq -r '.routeUrl // empty')
     api=$(printf '%s' "$reg" | jq -r '.apiUrl // empty')
+    api="${api%/}"
     if [ -n "$route" ]; then echo "${route%/route}"
-    elif [[ "$(printf '%s' "$reg" | jq -r '.provider // empty')" == *.local ]]; then echo "$api"
+    # A local provider's apiUrl, and some others', already ends in /v1
+    elif [[ "$(printf '%s' "$reg" | jq -r '.provider // empty')" == *.local || "$api" == */v1 ]]; then echo "$api"
     else echo "${api}/v1"
     fi
 }
