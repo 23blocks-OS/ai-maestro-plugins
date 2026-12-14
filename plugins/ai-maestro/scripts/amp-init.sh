@@ -360,7 +360,9 @@ if [ -f "$INDEX_FILE" ]; then
         [ "$_existing_uuid" = "$AGENT_UUID" ] && continue
         _existing_cfg="${AMP_AGENTS_BASE}/${_existing_uuid}/config.json"
         if [ -f "$_existing_cfg" ]; then
-            _existing_fp=$(jq -r '.agent.fingerprint // empty' "$_existing_cfg" 2>/dev/null)
+            # From the key: older configs store a fingerprint in another form (over the DER SPKI)
+            _existing_fp=$(amp_register_fingerprint "${AMP_AGENTS_BASE}/${_existing_uuid}/keys/public.pem" 2>/dev/null) || \
+                _existing_fp=$(jq -r '.agent.fingerprint // empty' "$_existing_cfg" 2>/dev/null)
             if [ -n "$_existing_fp" ] && [ "$_existing_fp" = "$FINGERPRINT" ]; then
                 echo "" >&2
                 echo "Error: Generated keypair has the same fingerprint as existing agent '${_existing_name}'." >&2

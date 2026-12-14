@@ -50,6 +50,7 @@ TYPE="response"
 ATTACH_FILES=()
 FORCE=false
 ENCRYPT=false
+VIA_PROVIDER=""
 
 show_help() {
     echo "Usage: amp-reply <message-id> <reply-message> [options]"
@@ -70,6 +71,7 @@ show_help() {
     echo "  --type, -t TYPE           Message type (default: response)"
     echo "  --attach, -a FILE         Attach a file (can be repeated)"
     echo "  --encrypt                 End-to-end encrypt the reply (automatic when the original was encrypted)"
+    echo "  --provider PROVIDER       Send through this registration (default: the one the original was sent to)"
     echo "  --force, -f               Reply even if this is not the message you last read"
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
@@ -108,6 +110,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --id)
             shift 2  # Already handled in pre-source parsing
+            ;;
+        --provider)
+            VIA_PROVIDER="$2"
+            shift 2
             ;;
         --encrypt)
             ENCRYPT=true
@@ -257,6 +263,18 @@ if [ "$(echo "$ORIGINAL" | jq -r '.security.e2e.encrypted // false')" = "true" ]
     ENCRYPT=true
 fi
 [ "$ENCRYPT" = true ] && SEND_ARGS+=(--encrypt)
+
+# The reply leaves from the address the original was sent to: the external registration holding it, unless the
+# caller named one; amp-send then sends through it (a local recipient ignores it).
+if [ -z "$VIA_PROVIDER" ]; then
+    _orig_to=$(echo "$ORIGINAL" | jq -r '.envelope.to // empty' | tr '[:upper:]' '[:lower:]')
+    for _f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$_f" ] && [ -n "$_orig_to" ] || continue
+        [[ "$(jq -r '.provider // empty' "$_f" 2>/dev/null)" == *.local ]] && continue
+        [ "$(jq -r '.address // empty' "$_f" 2>/dev/null | tr '[:upper:]' '[:lower:]')" = "$_orig_to" ] && { VIA_PROVIDER=$(basename "$_f" .json); break; }
+    done
+fi
+[ -n "$VIA_PROVIDER" ] && SEND_ARGS+=(--provider "$VIA_PROVIDER")
 
 # Forward attachment flags
 for attach_file in "${ATTACH_FILES[@]}"; do
