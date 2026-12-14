@@ -1953,9 +1953,20 @@ save_to_inbox() {
         return 1
     fi
 
-    # Create sender subdirectory
     local inbox_sender_dir="${AMP_INBOX_DIR}/${sender_dir}"
-    mkdir -p "$inbox_sender_dir"
+    local inbox_file="${inbox_sender_dir}/${id}.json"
+
+    # Already delivered (another writer, or read, archived or refused here): the copy on disk stays as it is. Not an
+    # error: returns 0 with the "already delivered" note on stderr and the copy's path (possibly under archived/ or
+    # refused/) on stdout. A repeat within 24 hours is caught by the replay check above first and returns 1.
+    local existing
+    if existing=$(amp_already_delivered "$id"); then
+        echo "Note: message ${id} already delivered, keeping the existing copy" >&2
+        echo "$existing"
+        return 0
+    fi
+
+    mkdir -p "$inbox_sender_dir" || { echo "Error: could not save message ${id} to the inbox" >&2; return 1; }
 
     # security is the receiver's record, never the sender's (an incoming copy could claim "decrypted, verified");
     # a sender key in the message is never used (the key comes from this machine or the sender's provider)
@@ -1989,8 +2000,17 @@ save_to_inbox() {
         --arg received "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         '.local = (.local // {}) + {received_at: $received, status: "unread"}')
 
-    local inbox_file="${inbox_sender_dir}/${id}.json"
-    echo "$message_json" > "$inbox_file"
+    local write_rc=0
+    printf '%s\n' "$message_json" | amp_write_new_file "$inbox_file" || write_rc=$?
+    if [ "$write_rc" = 2 ]; then
+        # Written by another writer between the check above and now
+        echo "Note: message ${id} already delivered, keeping the existing copy" >&2
+        echo "$inbox_file"
+        return 0
+    elif [ "$write_rc" != 0 ]; then
+        echo "Error: could not save message ${id} to the inbox" >&2
+        return 1
+    fi
 
     # Record message ID for replay protection
     echo "${id}|$(date +%s)" >> "$replay_db"
@@ -2129,6 +2149,42 @@ find_message_file() {
     done
 
     return 1
+}
+
+# A repeated id is the same message (AMP 12): one already in the inbox, or in an archived/ or refused/ folder kept
+# next to it, has been delivered and is never written again. (An archived status inside an inbox file, AMP 04, is
+# found by the inbox check.) Prints the path of the copy found. Callers check the id with is_safe_message_id first.
+amp_already_delivered() {
+    local d found
+    for d in "$AMP_INBOX_DIR" "${AMP_MESSAGES_DIR}/archived" "${AMP_MESSAGES_DIR}/refused"; do
+        find_message_file "$1" "$d" 2>/dev/null && return 0
+        # A provider-assigned id (a UUID, say) is not one find_message_file accepts; it is safe as a name (checked by the caller)
+        validate_message_id "$1" 2>/dev/null && continue
+        [ -d "$d" ] || continue
+        found=$(find "$d" -maxdepth 2 -name "${1}.json" 2>/dev/null | head -1)
+        [ -n "$found" ] && { echo "$found"; return 0; }
+    done
+    return 1
+}
+
+# Create file $1 with stdin's content, never replacing an existing file. The content goes to a temp file in the same
+# folder, which is then hard-linked to the final name: ln refuses an existing name, so a file another writer made
+# first keeps its content. Returns 0 when written, 2 when the file already exists, 1 when the write failed.
+amp_write_new_file() {
+    local final="$1" tmp rc=1
+    tmp=$(mktemp "$(dirname "$final")/.amp-new.XXXXXX" 2>/dev/null) || return 1
+    if cat > "$tmp"; then
+        if ln "$tmp" "$final" 2>/dev/null; then
+            rc=0
+        elif [ -e "$final" ]; then
+            rc=2
+        # A filesystem without hard links: mv -n does not replace either (not atomic, but only the fallback)
+        elif mv -n "$tmp" "$final" 2>/dev/null && [ ! -e "$tmp" ]; then
+            rc=0
+        fi
+    fi
+    rm -f "$tmp"
+    return $rc
 }
 
 # Read a specific message
