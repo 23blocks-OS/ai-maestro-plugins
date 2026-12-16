@@ -8,7 +8,7 @@ The skill works with any server that offers this OpenAI-style surface. It does n
 |---|---|
 | `GET /health` | No key needed. JSON with at least `status` |
 | `GET /v1/models` | Key needed. Lists model ids. The CLI sends the model name in `LOCAL_AI_MODEL` (default `local-vl`) |
-| `POST /v1/chat/completions` | Key needed. OpenAI chat format, text and `image_url` data URLs. `max_tokens` and `temperature` honoured |
+| `POST /v1/chat/completions` | Key needed. OpenAI chat format, text and `image_url` data URLs. `max_tokens` and `temperature` honoured. For the `tools` command it must also pass `tools` through and return `tool_calls` unchanged |
 
 Authentication: `Authorization: Bearer <key>`, one key per agent. Errors the CLI understands:
 
@@ -27,6 +27,10 @@ Authentication: `Authorization: Bearer <key>`, one key per agent. Errors the CLI
 - Logs agent name, timings and token counts, not message content.
 - Is reachable only from machines that should use it (firewall or network ACL), on top of keys.
 - Lets a person revoke one agent's key without touching the others.
+
+## Thinking models
+
+Some models think before they answer, and the thinking can use up the whole reply budget so `content` comes back empty (classify and extract then fail with exit 3). Give the gateway a default that switches thinking off, for example by adding `reasoning_effort: "none"` to requests that do not set it. A caller that wants reasoning can still ask for it.
 
 ## Keys
 
