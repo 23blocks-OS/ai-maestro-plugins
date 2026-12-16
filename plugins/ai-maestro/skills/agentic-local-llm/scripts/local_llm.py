@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """local-llm: small CLI for the local inference gateway (OpenAI-style, one model).
 
-Subcommands: status, ask, vision, classify, extract, summarize.
+Subcommands: status, ask, vision, classify, extract, summarize, tools.
 Standard library only. The gateway address comes from LOCAL_AI_GATEWAY_URL. The key comes from the environment variable
 LOCAL_AI_GATEWAY_KEY (the `local-llm` wrapper fills it from the agent's vault).
 Answers go to stdout, notes and errors to stderr.
@@ -18,6 +18,8 @@ TIMEOUT = float(os.environ.get("LOCAL_AI_TIMEOUT", "180"))
 MAX_PROMPT_TOKENS = int(os.environ.get("LOCAL_AI_MAX_PROMPT_TOKENS", "3000"))  # check before sending; the gateway may refuse earlier
 IMAGE_TOKENS = 1100           # one image costs about this much of the budget
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+RETRIES = int(os.environ.get("LOCAL_AI_RETRIES", "1"))        # extra tries when the gateway says busy or rate limited
+MAX_WAIT = int(os.environ.get("LOCAL_AI_MAX_WAIT", "60"))     # longest pause (seconds) the CLI will accept between tries
 
 
 def die(code, msg):
@@ -74,17 +76,21 @@ def need_key():
     return key
 
 
-def chat(messages, max_tokens=256, temperature=0.2, retries=1):
+def chat(messages, max_tokens=256, temperature=0.2, retries=None, extra=None, raw=False):
+    """Send one chat request. Returns the answer text, or the whole message dict when raw=True."""
     key = need_key()
+    retries = RETRIES if retries is None else retries
     body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+    body.update(extra or {})
     for attempt in range(retries + 1):
         status, out = http("POST", "/v1/chat/completions", body, key)
         if status == 200:
             ch = out["choices"][0]
-            text = (ch["message"].get("content") or "").strip()
             if ch.get("finish_reason") == "length":
                 print("local-llm: note: answer was cut at the token limit (use --max-tokens)", file=sys.stderr)
-            return text
+            if raw:
+                return ch["message"]
+            return (ch["message"].get("content") or "").strip()
         msg = (out.get("error") or {}).get("message", str(out))[:200]
         if status in (401, 403):
             die(5, f"key refused ({status}). Ask the person to check LOCAL_AI_GATEWAY_KEY. {msg}")
@@ -92,11 +98,11 @@ def chat(messages, max_tokens=256, temperature=0.2, retries=1):
             die(4, f"{msg}")
         if status in (429, 503):
             wait = int(out.get("_retry_after") or 10)
-            if attempt < retries and wait <= 30:
-                print(f"local-llm: busy ({status}), waiting {wait}s then trying once more", file=sys.stderr)
+            if attempt < retries and wait <= MAX_WAIT:
+                print(f"local-llm: busy ({status}), waiting {wait}s (try {attempt + 2} of {retries + 1})", file=sys.stderr)
                 time.sleep(wait)
                 continue
-            die(6, f"busy ({status}): {msg}. Try later or do it another way.")
+            die(6, f"busy ({status}): {msg}. Try later, pass --retries N, or do it another way.")
         die(7, f"gateway error {status}: {msg}")
 
 
@@ -183,7 +189,8 @@ def cmd_extract(a):
     text = read_text(a.text)
     check_size(text)
     prompt = (f"Extract these fields from the text: {', '.join(fields)}.\n"
-              f"Reply with one JSON object with exactly those keys. Use null when the text does not say. "
+              f"Reply with one JSON object with exactly those keys. Every value is a JSON string copied exactly as written "
+              f"in the text (keep digits, commas and units as they are). Use null when the text does not say. "
               f"No explanation, no code fence.\n\nText:\n{text}")
     raw = chat([{"role": "user", "content": prompt}], a.max_tokens, 0.0)
     try:
@@ -192,7 +199,8 @@ def cmd_extract(a):
             raise ValueError("not an object")
     except Exception:
         die(3, f"model did not return valid JSON (got: {raw[:80]!r}). Do not guess; retry with a shorter text.")
-    print(json.dumps({k: obj.get(k) for k in fields}, ensure_ascii=False))
+    # always strings (or null), so results look the same whichever model answers
+    print(json.dumps({k: (None if obj.get(k) is None else str(obj.get(k))) for k in fields}, ensure_ascii=False))
 
 
 def cmd_summarize(a):
@@ -203,8 +211,53 @@ def cmd_summarize(a):
     print(chat([{"role": "user", "content": prompt}], a.max_tokens, 0.2))
 
 
+def load_tools(path):
+    try:
+        tools = json.load(open(path))
+    except Exception as e:
+        die(2, f"cannot read tools file {path}: {e}")
+    if not isinstance(tools, list) or not tools:
+        die(2, "tools file must be a JSON list of tool definitions")
+    out = []
+    for t in tools:   # accept the short form {"name":..., "description":..., "parameters":{...}}
+        out.append(t if t.get("type") == "function" else {"type": "function", "function": t})
+    return out
+
+
+def cmd_tools(a):
+    tools = load_tools(a.tools)
+    if a.messages:
+        try:
+            msgs = json.load(open(a.messages))
+        except Exception as e:
+            die(2, f"cannot read messages file {a.messages}: {e}")
+        size_texts = [json.dumps(msgs)]
+    else:
+        text = read_text(a.text)
+        msgs = ([{"role": "system", "content": a.system}] if a.system else []) + [{"role": "user", "content": text}]
+        size_texts = [text, a.system or ""]
+    check_size(json.dumps(tools), *size_texts)
+    msg = chat(msgs, a.max_tokens, 0.0, extra={"tools": tools}, raw=True)
+    calls, bad = [], False
+    for c in msg.get("tool_calls") or []:
+        fn = c.get("function", {})
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}")
+            except Exception:
+                bad = True
+        calls.append({"id": c.get("id"), "name": fn.get("name"), "arguments": args})
+    print(json.dumps({"content": (msg.get("content") or "").strip() or None, "tool_calls": calls}, ensure_ascii=False))
+    if bad:
+        die(3, "a tool call had arguments that are not valid JSON. Treat as unsure; do not run it.")
+    if a.require and not calls:
+        die(3, "the model did not call a tool (it answered in text). Treat as unsure.")
+
+
 def main():
     p = argparse.ArgumentParser(prog="local-llm", description=__doc__.split("\n")[0])
+    p.add_argument("--retries", type=int, help="extra tries when the gateway is busy or rate limited (default 1, env LOCAL_AI_RETRIES)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("status", help="check the gateway and the key")
@@ -236,6 +289,15 @@ def main():
     s.add_argument("--max-tokens", type=int, default=200)
     s.set_defaults(fn=cmd_extract)
 
+    s = sub.add_parser("tools", help="let the model pick a tool call from your tool list (nothing is executed)")
+    s.add_argument("text", nargs="?")
+    s.add_argument("--tools", required=True, help="JSON file: list of tool definitions (OpenAI style or short form)")
+    s.add_argument("--messages", help="JSON file with the whole conversation (use it to send a tool result back); replaces the text argument")
+    s.add_argument("--system")
+    s.add_argument("--require", action="store_true", help="exit 3 if the model answers without calling a tool")
+    s.add_argument("--max-tokens", type=int, default=300)
+    s.set_defaults(fn=cmd_tools)
+
     s = sub.add_parser("summarize", help="short summary of a text")
     s.add_argument("text", nargs="?")
     s.add_argument("--sentences", type=int, default=3)
@@ -243,6 +305,9 @@ def main():
     s.set_defaults(fn=cmd_summarize)
 
     a = p.parse_args()
+    if a.retries is not None:
+        global RETRIES
+        RETRIES = a.retries
     a.fn(a)
 
 

@@ -3,6 +3,8 @@
 #   scripts/install.sh              install or update
 #   scripts/install.sh --uninstall  remove the skill and the local-llm link
 # Never asks for or prints the gateway key.
+# Re-run under bash if started with sh or dash (this script uses bash features)
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 
 SKILLS_DIR="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
