@@ -6,7 +6,7 @@ The skill works with any server that offers this OpenAI-style surface. It does n
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` | No key needed. JSON with at least `status` |
+| `GET /health` | No key needed. JSON with at least `status`. Optional `limits`: `max_prompt_tokens`, `max_tokens`, `image_tokens`, `rate_per_min`. The CLI reads `max_prompt_tokens` and `image_tokens` from it (3000 and 1100 if absent; `LOCAL_AI_MAX_PROMPT_TOKENS` overrides) |
 | `GET /v1/models` | Key needed. Lists model ids. The CLI sends the model name in `LOCAL_AI_MODEL` (default `local-vl`) |
 | `POST /v1/chat/completions` | Key needed. OpenAI chat format, text and `image_url` data URLs. `max_tokens` and `temperature` honoured. For the `tools` command it must also pass `tools` through and return `tool_calls` unchanged |
 
@@ -30,7 +30,7 @@ Authentication: `Authorization: Bearer <key>`, one key per agent. Errors the CLI
 
 ## Thinking models
 
-Some models think before they answer, and the thinking can use up the whole reply budget so `content` comes back empty (classify and extract then fail with exit 3). Give the gateway a default that switches thinking off, for example by adding `reasoning_effort: "none"` to requests that do not set it. A caller that wants reasoning can still ask for it.
+Some models think before they answer, and the thinking can use up the whole reply budget so `content` comes back empty (classify and extract then fail with exit 3). Give the gateway a default that switches thinking off, for example by adding `reasoning_effort: "none"` to requests that do not set it. A caller that wants reasoning can still ask for it (`local-llm ask --think` sends `reasoning_effort: "medium"`). Thinking helped a lot in our tests: wrong arithmetic and logic answers became right, and a model that skipped tool calls started making them.
 
 ## Keys
 
