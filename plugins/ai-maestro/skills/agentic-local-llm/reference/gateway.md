@@ -24,7 +24,8 @@ Authentication: `Authorization: Bearer <key>`, one key per agent. Errors the CLI
 - Refuses over-long prompts with 413. Many model servers cut a prompt that exceeds their context window and still answer 200, so the answer comes from part of the text.
 - Serves one request at a time on small hardware, with a short queue and a per-key rate limit.
 - Caps reply length.
-- Logs agent name, timings and token counts, not message content.
+- Logs agent name, timings and token counts, not message content. Also worth logging: refused calls (rate limit, queue full, too long) and the optional labels below.
+- Accepts three optional request headers from the CLI, `x-local-cmd`, `x-local-task` and `x-local-replaces` (short plain labels), and puts them in its log as `cmd`, `task` and `replaces`. Clean them to plain characters and a short length first. A gateway that ignores them still works; it just gives a poorer `local-llm report --gateway-log`.
 - Is reachable only from machines that should use it (firewall or network ACL), on top of keys.
 - Lets a person revoke one agent's key without touching the others.
 
@@ -47,4 +48,8 @@ Measured through one gateway on a small edge device (8 GB shared memory, a 4-bil
 
 ## Settings the CLI reads
 
-`LOCAL_AI_GATEWAY_URL` (required), `LOCAL_AI_GATEWAY_KEY`, `LOCAL_AI_MODEL`, `LOCAL_AI_TIMEOUT` (seconds, default 180), `LOCAL_AI_MAX_PROMPT_TOKENS` (default 3000), `LOCAL_LLM_PYTHON`.
+`LOCAL_AI_GATEWAY_URL` (required), `LOCAL_AI_GATEWAY_KEY`, `LOCAL_AI_MODEL`, `LOCAL_AI_TIMEOUT` (seconds, default 180), `LOCAL_AI_MAX_PROMPT_TOKENS` (default 3000), `LOCAL_LLM_PYTHON`. Usage log: `LOCAL_LLM_LOG` (file path, or `off`), `LOCAL_LLM_AGENT`, `LOCAL_LLM_TASK`, `LOCAL_LLM_REPLACES`.
+
+## Gateway log line the report reads
+
+One JSON object per line: `ts` (like `2026-12-16T05:40:47+0000`), `agent`, `model`, `status` (HTTP code), `queue_ms`, `total_ms`, `prompt_tokens`, `completion_tokens`, and optionally `cmd`, `task`, `replaces`.

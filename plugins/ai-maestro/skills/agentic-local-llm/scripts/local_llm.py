@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """local-llm: small CLI for the local inference gateway (OpenAI-style, one model).
 
-Subcommands: status, ask, vision, classify, extract, summarize, tools.
+Subcommands: status, ask, vision, classify, extract, summarize, tools, report.
 Standard library only. The gateway address comes from LOCAL_AI_GATEWAY_URL. The key comes from the environment variable
 LOCAL_AI_GATEWAY_KEY (the `local-llm` wrapper fills it from the agent's vault).
 Answers go to stdout, notes and errors to stderr.
 
 Exit codes: 0 ok, 2 usage, 3 answer not usable, 4 input too long,
 5 key missing or refused, 6 busy (try later), 7 gateway unreachable.
+
+Every model call adds one line to a usage log (no prompts, no answers, no key): see `local-llm report`.
 """
-import argparse, base64, json, mimetypes, os, re, sys, time
+import argparse, base64, datetime, json, mimetypes, os, re, statistics, sys, time
 import urllib.request, urllib.error
 
 URL = os.environ.get("LOCAL_AI_GATEWAY_URL", "").strip().rstrip("/")
@@ -21,6 +23,48 @@ IMAGE_TOKENS = 1100           # one image costs about this much of the budget
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 RETRIES = int(os.environ.get("LOCAL_AI_RETRIES", "1"))        # extra tries when the gateway says busy or rate limited
 MAX_WAIT = int(os.environ.get("LOCAL_AI_MAX_WAIT", "60"))     # longest pause (seconds) the CLI will accept between tries
+
+
+# ---- usage log: one JSON line per model call, never any prompt or answer text ------------------------------------
+OUTCOMES = {0: "ok", 2: "usage", 3: "unusable", 4: "too_long", 5: "key", 6: "busy", 7: "unreachable"}
+_rec = {}       # filled in while a call runs, written once at exit
+_tags = {}      # task / replaces labels for this call, sent to the gateway too
+
+
+def clean_tag(v):
+    """Labels are short plain words. Anything else is dropped, so a label cannot carry a prompt or a secret by accident."""
+    v = re.sub(r"[^A-Za-z0-9 _.:/@+-]", "", (v or "").strip())[:60].strip()
+    return v or None
+
+
+def usage_log_path():
+    v = os.environ.get("LOCAL_LLM_LOG", "").strip()
+    if v.lower() in ("off", "none", "0", "false"):
+        return None
+    return os.path.expanduser(v) if v else os.path.join(os.path.expanduser("~"), ".local", "share", "agentic-local-llm", "usage.jsonl")
+
+
+def agent_name():
+    for k in ("LOCAL_LLM_AGENT", "AIM_AGENT_NAME", "AIM_AGENT_ID", "USER", "LOGNAME"):
+        if os.environ.get(k, "").strip():
+            return clean_tag(os.environ[k]) or "unknown"
+    return "unknown"
+
+
+def write_usage(cmd, code, started):
+    path = usage_log_path()
+    if not path or code == 2:      # logging off, or a usage mistake (nothing was asked of the model)
+        return
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.gmtime()), "agent": agent_name(), "cmd": cmd,
+           "task": _tags.get("task"), "replaces": _tags.get("replaces"), "model": MODEL,
+           "outcome": OUTCOMES.get(code, "error"), "exit": code, "seconds": round(time.time() - started, 2),
+           "prompt_tokens": _rec.get("prompt_tokens"), "completion_tokens": _rec.get("completion_tokens"), "tries": _rec.get("tries", 0)}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass            # a full disk or a read-only home must never break the real command
 
 
 def die(code, msg):
@@ -52,6 +96,10 @@ def http(method, path, body=None, key=None):
     headers = {"content-type": "application/json"}
     if key:
         headers["authorization"] = f"Bearer {key}"
+    if method == "POST":       # optional labels; a gateway that does not know them ignores them
+        for h, v in (("x-local-cmd", _tags.get("cmd")), ("x-local-task", _tags.get("task")), ("x-local-replaces", _tags.get("replaces"))):
+            if v:
+                headers[h] = v
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(URL + path, data=data, headers=headers, method=method)
     try:
@@ -84,8 +132,12 @@ def chat(messages, max_tokens=256, temperature=0.2, retries=None, extra=None, ra
     body = {"model": MODEL, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
     body.update(extra or {})
     for attempt in range(retries + 1):
+        _rec["tries"] = attempt + 1
         status, out = http("POST", "/v1/chat/completions", body, key)
         if status == 200:
+            u = out.get("usage") or {}
+            _rec["prompt_tokens"] = (_rec.get("prompt_tokens") or 0) + (u.get("prompt_tokens") or 0)
+            _rec["completion_tokens"] = (_rec.get("completion_tokens") or 0) + (u.get("completion_tokens") or 0)
             ch = out["choices"][0]
             if ch.get("finish_reason") == "length":
                 print("local-llm: note: answer was cut at the token limit (use --max-tokens)", file=sys.stderr)
@@ -293,15 +345,145 @@ def cmd_tools(a):
         die(3, "the model did not call a tool (it answered in text). Treat as unsure.")
 
 
+def parse_since(v):
+    if not v:
+        return None
+    m = re.fullmatch(r"(\d+)([mhdw])", v.strip())
+    if m:
+        return time.time() - int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[m.group(2)]
+    try:
+        return datetime.datetime.strptime(v.strip()[:10], "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        die(2, "--since takes 30m, 12h, 7d, 2w or a date like 2026-12-01")
+
+
+def read_rows(paths, gateway):
+    rows = []
+    for path in paths:
+        try:
+            f = open(os.path.expanduser(path))
+        except OSError as e:
+            die(2, f"cannot read {path}: {e.strerror}")
+        with f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                try:
+                    ts = datetime.datetime.strptime(r.get("ts", ""), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                except ValueError:
+                    continue
+                if gateway:     # the gateway's own log: status code instead of outcome, milliseconds instead of seconds
+                    st = r.get("status")
+                    r = {"agent": r.get("agent"), "cmd": r.get("cmd"), "task": r.get("task"), "replaces": r.get("replaces"), "model": r.get("model"),
+                         "outcome": "ok" if st == 200 else {429: "busy", 503: "busy", 401: "key", 403: "key", 413: "too_long"}.get(st, "error"),
+                         "seconds": ((r.get("total_ms") or 0) + (r.get("queue_ms") or 0)) / 1000.0,
+                         "prompt_tokens": r.get("prompt_tokens"), "completion_tokens": r.get("completion_tokens")}
+                r["_ts"] = ts
+                rows.append(r)
+    return rows
+
+
+def load_prices(path):
+    if not path:
+        return {}
+    try:
+        d = json.load(open(os.path.expanduser(path)))
+    except (OSError, ValueError) as e:
+        die(2, f"cannot read prices file {path}: {e}")
+    return {k: (float(v.get("in", 0)), float(v.get("out", 0))) for k, v in d.items() if isinstance(v, dict)}
+
+
+def cmd_report(a):
+    if a.log and a.gateway_log:
+        die(2, "give --log or --gateway-log, not both: they describe the same calls and would be counted twice")
+    gateway = bool(a.gateway_log)
+    paths = a.gateway_log or a.log or ([usage_log_path()] if usage_log_path() else [])
+    if not paths:
+        die(2, "usage logging is off (LOCAL_LLM_LOG=off) and no --log given")
+    rows = read_rows(paths, gateway)
+    since = parse_since(a.since)
+    if since:
+        rows = [r for r in rows if r["_ts"] >= since]
+    if a.agent:
+        rows = [r for r in rows if r.get("agent") == a.agent]
+    prices = load_prices(a.prices)
+    default_price = (a.price_in, a.price_out) if (a.price_in is not None or a.price_out is not None) else None
+    default_price = (a.price_in or 0.0, a.price_out or 0.0) if default_price else None
+
+    def group(key):
+        g = {}
+        for r in rows:
+            g.setdefault(r.get(key) or "(none)", []).append(r)
+        return g
+
+    def summary(rs):
+        ok = [r for r in rs if r.get("outcome") == "ok"]
+        secs = [r["seconds"] for r in ok if r.get("seconds") is not None]
+        return {"calls": len(rs), "ok": len(ok), "tokens_in": sum(r.get("prompt_tokens") or 0 for r in rs),
+                "tokens_out": sum(r.get("completion_tokens") or 0 for r in rs), "median_seconds": round(statistics.median(secs), 2) if secs else None}
+
+    avoided, unpriced = 0.0, 0
+    for r in rows:
+        if r.get("outcome") != "ok":
+            continue
+        pr = prices.get(r.get("replaces")) or default_price
+        if not pr:
+            unpriced += 1
+            continue
+        avoided += (r.get("prompt_tokens") or 0) / 1e6 * pr[0] + (r.get("completion_tokens") or 0) / 1e6 * pr[1]
+    bad = {}
+    for r in rows:
+        if r.get("outcome") != "ok":
+            bad[r.get("outcome") or "error"] = bad.get(r.get("outcome") or "error", 0) + 1
+    out = {"source": "gateway log" if gateway else "usage log", "since": a.since, "total": summary(rows),
+           "agents": len(group("agent")), "by_agent": {k: summary(v) for k, v in sorted(group("agent").items())},
+           "by_task": {k: summary(v) for k, v in sorted(group("task").items())},
+           "by_command": {k: summary(v) for k, v in sorted(group("cmd").items())},
+           "replaces": {k: len(v) for k, v in sorted(group("replaces").items())},
+           "not_usable": bad, "calls_without_task_label": sum(1 for r in rows if not r.get("task")),
+           "estimated_cost_avoided_usd": round(avoided, 4) if (prices or default_price) else None, "ok_calls_without_a_price": unpriced if (prices or default_price) else None}
+    if a.json:
+        print(json.dumps(out, indent=1))
+        return
+    t = out["total"]
+    pct = (100 * t["ok"] // t["calls"]) if t["calls"] else 0
+    print(f"Local model use ({out['source']}{', last ' + a.since if a.since else ''}): {t['calls']} calls from {out['agents']} agent(s), {t['ok']} usable ({pct}%)")
+    print(f"Handled locally: {t['tokens_in']:,} tokens in, {t['tokens_out']:,} out; median {t['median_seconds']} s a call")
+    for title, key in (("By agent", "by_agent"), ("By task", "by_task"), ("By command", "by_command")):
+        if out[key]:
+            print(f"\n{title}:")
+            for k, v in sorted(out[key].items(), key=lambda kv: -kv[1]["calls"]):
+                print(f"  {k:28.28} {v['calls']:5} calls  {v['ok']:5} ok  {v['tokens_in']:>10,} in  {v['tokens_out']:>8,} out")
+    if bad:
+        print("\nNo usable answer (the agent probably used another model): " + ", ".join(f"{k} {v}" for k, v in sorted(bad.items())))
+    if out["calls_without_task_label"]:
+        print(f"\n{out['calls_without_task_label']} call(s) had no --task label, so the reason is unknown.")
+    if out["replaces"].get("(none)") != t["calls"] and out["replaces"]:
+        print("Would otherwise have used: " + ", ".join(f"{'not stated' if k == '(none)' else k} ({v})" for k, v in out["replaces"].items()))
+    if out["estimated_cost_avoided_usd"] is not None:
+        money = f"${avoided:,.2f}" if avoided >= 0.01 else f"${avoided:,.4f}"
+        print(f"\nEstimated paid cost avoided: {money} at the prices you gave ({unpriced} usable call(s) had no price). "
+              "Token counts come from the local model, so treat this as an estimate.")
+    else:
+        print("\nNo prices given, so no cost estimate. Pass --prices FILE or --price-in/--price-out (USD per million tokens of the model it replaced).")
+
+
 def main():
     p = argparse.ArgumentParser(prog="local-llm", description=__doc__.split("\n")[0])
     p.add_argument("--retries", type=int, help="extra tries when the gateway is busy or rate limited (default 1, env LOCAL_AI_RETRIES)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    labels = argparse.ArgumentParser(add_help=False)
+    labels.add_argument("--task", help="short label for what this call is for, shown in the usage report (a few plain words, never customer data)")
+    labels.add_argument("--replaces", help="the model you would have used if the local one did not exist, shown in the report (env LOCAL_LLM_REPLACES)")
 
     s = sub.add_parser("status", help="check the gateway and the key")
     s.set_defaults(fn=cmd_status)
 
-    s = sub.add_parser("ask", help="plain question or instruction; text from argument or stdin")
+    s = sub.add_parser("ask", parents=[labels], help="plain question or instruction; text from argument or stdin")
     s.add_argument("text", nargs="?")
     s.add_argument("--system")
     s.add_argument("--max-tokens", type=int, default=256)
@@ -309,7 +491,7 @@ def main():
     s.add_argument("--think", action="store_true", help="let a thinking model reason first (slower, better at math and logic); uses at least 2000 tokens")
     s.set_defaults(fn=cmd_ask)
 
-    s = sub.add_parser("vision", help="ask a question about one or more images")
+    s = sub.add_parser("vision", parents=[labels], help="ask a question about one or more images")
     s.add_argument("image", nargs="+", help="image file(s)")
     s.add_argument("-q", "--question", required=True)
     s.add_argument("--detailed", action="store_true", help="allow a long description (default: brief answers)")
@@ -317,18 +499,18 @@ def main():
     s.add_argument("--temperature", type=float, default=0.2)
     s.set_defaults(fn=cmd_vision)
 
-    s = sub.add_parser("classify", help="pick one label for a text")
+    s = sub.add_parser("classify", parents=[labels], help="pick one label for a text")
     s.add_argument("text", nargs="?")
     s.add_argument("--labels", required=True, help="comma separated, e.g. urgent,normal,spam")
     s.set_defaults(fn=cmd_classify)
 
-    s = sub.add_parser("extract", help="pull named fields out of a text as JSON")
+    s = sub.add_parser("extract", parents=[labels], help="pull named fields out of a text as JSON")
     s.add_argument("text", nargs="?")
     s.add_argument("--fields", required=True, help="comma separated, e.g. name,date,amount")
     s.add_argument("--max-tokens", type=int, default=200)
     s.set_defaults(fn=cmd_extract)
 
-    s = sub.add_parser("tools", help="let the model pick a tool call from your tool list (nothing is executed)")
+    s = sub.add_parser("tools", parents=[labels], help="let the model pick a tool call from your tool list (nothing is executed)")
     s.add_argument("text", nargs="?")
     s.add_argument("--tools", required=True, help="JSON file: list of tool definitions (OpenAI style or short form)")
     s.add_argument("--messages", help="JSON file with the whole conversation (use it to send a tool result back); replaces the text argument")
@@ -337,17 +519,41 @@ def main():
     s.add_argument("--max-tokens", type=int, default=300)
     s.set_defaults(fn=cmd_tools)
 
-    s = sub.add_parser("summarize", help="short summary of a text")
+    s = sub.add_parser("summarize", parents=[labels], help="short summary of a text")
     s.add_argument("text", nargs="?")
     s.add_argument("--sentences", type=int, default=3)
     s.add_argument("--max-tokens", type=int, default=200)
     s.set_defaults(fn=cmd_summarize)
 
+    s = sub.add_parser("report", help="who used the local model, for what, how often, and what it saved (reads the usage log)")
+    s.add_argument("--log", action="append", help="usage log file (default: this machine's log); repeat to merge several machines' logs")
+    s.add_argument("--gateway-log", action="append", help="the gateway's own log instead (covers every agent on the gateway)")
+    s.add_argument("--since", help="30m, 12h, 7d, 2w or a date like 2026-12-01")
+    s.add_argument("--agent", help="only this agent")
+    s.add_argument("--prices", help="JSON file {\"model name\": {\"in\": USD per million input tokens, \"out\": USD per million output tokens}}")
+    s.add_argument("--price-in", type=float, help="USD per million input tokens of the model it replaced (used when --replaces is missing or not in the prices file)")
+    s.add_argument("--price-out", type=float, help="USD per million output tokens of the model it replaced")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_report)
+
     a = p.parse_args()
     if a.retries is not None:
         global RETRIES
         RETRIES = a.retries
-    a.fn(a)
+    _tags["cmd"] = a.cmd
+    if getattr(a, "task", None) or os.environ.get("LOCAL_LLM_TASK"):
+        _tags["task"] = clean_tag(getattr(a, "task", None) or os.environ.get("LOCAL_LLM_TASK"))
+    if getattr(a, "replaces", None) or os.environ.get("LOCAL_LLM_REPLACES"):
+        _tags["replaces"] = clean_tag(getattr(a, "replaces", None) or os.environ.get("LOCAL_LLM_REPLACES"))
+    started, code = time.time(), 0
+    try:
+        a.fn(a)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        raise
+    finally:
+        if a.cmd not in ("status", "report"):
+            write_usage(a.cmd, code, started)
 
 
 if __name__ == "__main__":
