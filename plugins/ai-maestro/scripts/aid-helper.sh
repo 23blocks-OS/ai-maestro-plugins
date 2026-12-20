@@ -247,14 +247,12 @@ load_config() {
 
     AMP_AGENT_NAME=$(jq -r '.agent.name // .name // .agent_name // empty' "$AMP_CONFIG" 2>/dev/null)
     AMP_ADDRESS=$(jq -r '.agent.address // .address // .amp_address // empty' "$AMP_CONFIG" 2>/dev/null)
-    AMP_FINGERPRINT=$(jq -r '.agent.fingerprint // .fingerprint // empty' "$AMP_CONFIG" 2>/dev/null)
-
-    # Compute fingerprint from public key if not in config
-    if [ -z "$AMP_FINGERPRINT" ] && [ -f "${AMP_KEYS_DIR}/public.pem" ]; then
+    # Always computed from the key: older configs store a fingerprint of the whole DER SPKI, not the spec form
+    if [ -f "${AMP_KEYS_DIR}/public.pem" ]; then
         require_openssl
-        AMP_FINGERPRINT=$($OPENSSL_BIN pkey -pubin -in "${AMP_KEYS_DIR}/public.pem" -outform DER 2>/dev/null | \
-            $OPENSSL_BIN dgst -sha256 -binary | base64)
-        AMP_FINGERPRINT="SHA256:${AMP_FINGERPRINT}"
+        AMP_FINGERPRINT=$(pubkey_fingerprint "${AMP_KEYS_DIR}/public.pem") || return 1
+    else
+        AMP_FINGERPRINT=$(jq -r '.agent.fingerprint // .fingerprint // empty' "$AMP_CONFIG" 2>/dev/null)
     fi
 
     if [ -z "${AMP_AGENT_NAME}" ]; then
@@ -308,12 +306,23 @@ generate_keypair() {
     $OPENSSL_BIN pkey -in "${private_key}" -pubout -out "${public_key}" 2>/dev/null
     chmod 644 "${public_key}"
 
-    # Calculate fingerprint
-    local fingerprint
-    fingerprint=$($OPENSSL_BIN pkey -in "${private_key}" -pubout -outform DER 2>/dev/null | \
-                  $OPENSSL_BIN dgst -sha256 -binary | base64)
+    pubkey_fingerprint "${public_key}"
+}
 
-    echo "SHA256:${fingerprint}"
+# =============================================================================
+# pubkey_fingerprint — Key fingerprint of an Ed25519 public key PEM (AMP spec 02):
+# "SHA256:" + base64 (with padding) of SHA-256 over the RAW 32-byte key
+# =============================================================================
+
+pubkey_fingerprint() {
+    local der
+    # The DER SPKI of an Ed25519 key is a fixed 12-byte header followed by the 32 raw key bytes
+    der=$($OPENSSL_BIN pkey -pubin -in "$1" -outform DER 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#der}" -ne 88 ] || [ "${der:0:24}" != "302a300506032b6570032100" ]; then
+        echo "Error: not an Ed25519 public key: $1" >&2
+        return 1
+    fi
+    echo "SHA256:$($OPENSSL_BIN pkey -pubin -in "$1" -outform DER 2>/dev/null | tail -c 32 | $OPENSSL_BIN dgst -sha256 -binary | base64)"
 }
 
 # =============================================================================
