@@ -1672,7 +1672,9 @@ function savePin(address, update) {
   fs.mkdirSync(E2E_DIR, { recursive: true, mode: 448 });
   return withLock(PINS + ".lock", () => {
     const pins = readPins();
-    pins[address] = { ...pins[address] || {}, ...update };
+    const cur = pins[address] || {};
+    const keep = cur.identity_fingerprint ? { identity_fingerprint: cur.identity_fingerprint, identity_pinned_at: cur.identity_pinned_at } : {};
+    pins[address] = { ...cur, ...update, ...keep };
     writeAtomic(PINS, JSON.stringify(pins, null, 2) + "\n");
   });
 }
@@ -1727,11 +1729,9 @@ var FileReplayStore = class {
 };
 async function senderKey(msg, input) {
   if (input.sender_key_file) {
-    const k2 = publicKeyFrom(fs.readFileSync(input.sender_key_file, "utf8"));
-    if (k2) return k2;
+    const k = publicKeyFrom(fs.readFileSync(input.sender_key_file, "utf8"));
+    if (k) return k;
   }
-  const k = publicKeyFrom(msg.sender_public_key);
-  if (k) return k;
   if (input.resolve?.url) {
     try {
       const r = await fetch(input.resolve.url + encodeURIComponent(msg.envelope.from), {
