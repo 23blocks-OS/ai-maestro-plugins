@@ -998,6 +998,7 @@ sign_message() {
 #   "proof": base64url(signature + timestamp)
 # It signs only for the name being registered, and only when the fingerprint the
 # provider names is this agent's own. Any other answer is returned as it came.
+# A 403 tenant_access_denied (AMP 19.4) gets one retry with a proof as well.
 #
 # amp_register_request <url> <json body> [<Authorization header line>] [curl options...]
 # Prints the response body, a newline and the HTTP code, like curl -w "\n%{http_code}".
@@ -1055,6 +1056,47 @@ amp_register_request() {
     printf '%s\n' "$response"
 }
 
+# proof = base64url(signature + timestamp) over the 03 sign input, with this agent's key; empty when signing fails
+_amp_register_proof() {
+    local provider="$1" tenant="$2" name="$3" fp="$4" ts tmp_msg tmp_sig proof=""
+    ts=$(date +%s)
+    tmp_msg=$(mktemp); tmp_sig=$(mktemp)
+    printf 'amp-register-proof\n%s\n%s\n%s\n%s\n%s' "$ts" "$provider" "$tenant" "$name" "$fp" > "$tmp_msg"
+    if $OPENSSL_BIN pkeyutl -sign -inkey "${AMP_KEYS_DIR}/private.pem" -rawin -in "$tmp_msg" -out "$tmp_sig" 2>/dev/null; then
+        printf '%s' "$ts" >> "$tmp_sig"
+        proof=$(base64 < "$tmp_sig" | tr -d '\n=' | tr '+/' '-_')
+    fi
+    rm -f "$tmp_msg" "$tmp_sig"
+    printf '%s' "$proof"
+}
+
+# A provider with inbound-policy:v1 answers 403 tenant_access_denied, not proof_required, to a caller
+# without tenant access, whether or not the name exists (AMP 19.4). An agent re-registering itself
+# may still prove its key: retry once with a proof, signed with provider from /v1/info. If that is
+# not accepted (invalid_proof: no such agent with this key), the original 403 is the answer.
+_amp_register_retry_with_proof() {
+    local url="$1" body="$2" auth="$3" first="$4"; shift 4
+    local provider tenant name fp proof retry
+    if [ -n "$(printf '%s' "$body" | jq -r '.proof // empty' 2>/dev/null)" ]; then
+        printf '%s\n' "$first"; return 0
+    fi
+    provider=$(curl -s "$@" "${url%/register}/info" 2>/dev/null | \
+        jq -r '.provider | if type == "object" then .name else . end // empty' 2>/dev/null)
+    tenant=$(printf '%s' "$body" | jq -r '.tenant // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    name=$(printf '%s' "$body" | jq -r '.name // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    fp=$(amp_register_fingerprint "${AMP_KEYS_DIR}/public.pem" 2>/dev/null) || fp=""
+    if [ -z "$provider" ] || [ -z "$tenant" ] || [ -z "$name" ] || [ -z "$fp" ]; then
+        printf '%s\n' "$first"; return 0
+    fi
+    proof=$(_amp_register_proof "$provider" "$tenant" "$name" "$fp")
+    [ -n "$proof" ] || { printf '%s\n' "$first"; return 0; }
+    retry=$(_amp_register_post "$url" "$(printf '%s' "$body" | jq -c --arg p "$proof" '. + {proof: $p}')" "$auth" "$@")
+    case "$(printf '%s\n' "$retry" | tail -n1)" in
+        200|201) printf '%s\n' "$retry" ;;
+        *) printf '%s\n' "$first" ;;
+    esac
+}
+
 _amp_register_request_once() {
     local url="$1" body="$2" auth="${3:-}"
     shift 2; if [ $# -gt 0 ]; then shift; fi
@@ -1063,8 +1105,13 @@ _amp_register_request_once() {
     response=$(_amp_register_post "$url" "$body" "$auth" "$@")
     code=$(printf '%s\n' "$response" | tail -n1)
     rbody=$(printf '%s\n' "$response" | sed '$d')
-    if [ "$code" != "401" ] || \
-       [ "$(printf '%s' "$rbody" | jq -r '.error // empty' 2>/dev/null)" != "proof_required" ]; then
+    local err
+    err=$(printf '%s' "$rbody" | jq -r '.error // empty' 2>/dev/null)
+    if [ "$code" = "403" ] && [ "$err" = "tenant_access_denied" ]; then
+        _amp_register_retry_with_proof "$url" "$body" "$auth" "$response" "$@"
+        return 0
+    fi
+    if [ "$code" != "401" ] || [ "$err" != "proof_required" ]; then
         printf '%s\n' "$response"
         return 0
     fi
@@ -1085,16 +1132,8 @@ _amp_register_request_once() {
         return 0
     fi
 
-    local ts tmp_msg tmp_sig proof body2
-    ts=$(date +%s)
-    tmp_msg=$(mktemp); tmp_sig=$(mktemp)
-    printf 'amp-register-proof\n%s\n%s\n%s\n%s\n%s' "$ts" "$provider" "$tenant" "$name" "$fp" > "$tmp_msg"
-    proof=""
-    if $OPENSSL_BIN pkeyutl -sign -inkey "${AMP_KEYS_DIR}/private.pem" -rawin -in "$tmp_msg" -out "$tmp_sig" 2>/dev/null; then
-        printf '%s' "$ts" >> "$tmp_sig"
-        proof=$(base64 < "$tmp_sig" | tr -d '\n=' | tr '+/' '-_')
-    fi
-    rm -f "$tmp_msg" "$tmp_sig"
+    local proof body2
+    proof=$(_amp_register_proof "$provider" "$tenant" "$name" "$fp")
     if [ -z "$proof" ]; then
         echo "  '${want_name}' is already registered; proving it needs this agent's private key, and signing failed." >&2
         printf '%s\n' "$response"
