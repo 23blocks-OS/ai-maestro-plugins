@@ -245,12 +245,18 @@ apply_content_security() {
 # =============================================================================
 
 # The trust level of a stored message: what the receiver recorded (security.trust_level, or local.security.trust
-# in older stores), and always untrusted when the signature did not check out here or the sender's key changed.
+# in older stores), always untrusted when the signature did not check out here or the sender's key changed, and
+# external (never verified) when a message stored untrusted verifies on read.
 # Args: message_json, verify_state (from amp_verify_message, may be empty)
 message_trust() {
     local message_json="$1" verify_state="${2:-}"
     case "$verify_state" in "BAD SIGNATURE"|"KEY CHANGED") echo "untrusted"; return ;; esac
-    echo "$message_json" | jq -r '.security.trust_level // .local.security.trust // empty'
+    local stored
+    stored=$(echo "$message_json" | jq -r '.security.trust_level // .local.security.trust // empty')
+    # Mail pulled straight from an outside provider is stored untrusted with its signature left for this check. Once it
+    # verifies, it is outside mail with a good signature: still wrapped as external, never shown as unverified.
+    if [ "$verify_state" = "VERIFIED" ] && [ "$stored" = "untrusted" ]; then echo "external"; return; fi
+    echo "$stored"
 }
 
 # The message text as it may be shown to a model: always wrapped when the message is external or untrusted. A wrapper
