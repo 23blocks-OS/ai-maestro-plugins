@@ -127,10 +127,13 @@ determine_trust_level() {
 # Content Wrapping
 # =============================================================================
 
-# Wrap content with external-content tags
+# Wrap content with external-content tags. The content loses its control bytes (tab and newline stay), and every
+# '<' inside it is written as &lt;, so no tag of any spelling (a wrapper, its closing tag, one split over lines)
+# survives: the sender's text can neither pose as a wrapper nor close this one.
 # Args: content, sender_address, trust_level, injection_flags_json
 wrap_content() {
-    local content="$1"
+    local content
+    content=$(neutralise_wrapper_tags "$1")
     local sender="$2"
     local trust="$3"
     local flags_json="$4"
@@ -158,6 +161,11 @@ ${warning}
 ${content}
 </external-content>
 EOF
+}
+
+# Args: text. Prints it without control bytes and with every '<' written as &lt;
+neutralise_wrapper_tags() {
+    printf '%s\n' "$1" | LC_ALL=C tr -d '\001-\010\013-\037\177' | sed 's/</\&lt;/g'
 }
 
 # =============================================================================
@@ -245,8 +253,8 @@ message_trust() {
     echo "$message_json" | jq -r '.security.trust_level // .local.security.trust // empty'
 }
 
-# The message text as it may be shown to a model: wrapped when the message is external or untrusted, unless the
-# stored text is already wrapped (stores written before the payload was kept as signed).
+# The message text as it may be shown to a model: always wrapped when the message is external or untrusted. A wrapper
+# already in the text is never trusted (a sender can write one); wrap_content neutralises it.
 # Args: message_json, verify_state
 presented_body() {
     local message_json="$1" verify_state="${2:-}" body trust from
@@ -259,11 +267,9 @@ presented_body() {
     trust=$(message_trust "$message_json" "$verify_state")
     case "$trust" in
         external|untrusted)
-            if [ "$(is_content_wrapped "$body")" != "true" ]; then
-                from=$(echo "$message_json" | jq -r '.envelope.from // empty')
-                wrap_content "$body" "$from" "$trust" "$(detect_injection_patterns "$body")"
-                return
-            fi ;;
+            from=$(echo "$message_json" | jq -r '.envelope.from // empty')
+            wrap_content "$body" "$from" "$trust" "$(detect_injection_patterns "$body")"
+            return ;;
     esac
     printf '%s\n' "$body"
 }
@@ -278,16 +284,3 @@ presented_body() {
 # when sender public key lookup is available via provider API.
 # See: protocol spec Section 07 for verification requirements.
 
-# =============================================================================
-# Utility: Check if content is already wrapped
-# =============================================================================
-
-is_content_wrapped() {
-    local content="$1"
-
-    if [[ "$content" == *"<external-content"* ]] || [[ "$content" == *"<agent-message"* ]]; then
-        echo "true"
-    else
-        echo "false"
-    fi
-}
