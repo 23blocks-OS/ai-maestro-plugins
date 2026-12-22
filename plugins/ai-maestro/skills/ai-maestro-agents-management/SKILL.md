@@ -23,6 +23,7 @@ aimaestro-agent.sh create <name> --dir <absolute-path> [-p <program>] [-m <model
 aimaestro-agent.sh update <agent> [-t "<task>"] [-m <model>] [--tags a,b] [--add-tag x] [--remove-tag x] [--args "<program-args>"] [--type <type>] [--cerebellum <when>] [--hibernate-after <hours>|off] [--wake-on-message on|off] [--credential <kind> ...]
 aimaestro-agent.sh rename <old> <new> [--rename-session] [--rename-folder] [-y]
 aimaestro-agent.sh delete <agent> --confirm
+aimaestro-agent.sh restore [<agent>]
 
 aimaestro-agent.sh hibernate <agent>
 aimaestro-agent.sh wake <agent> [--attach] [-T <trust-level>]
@@ -38,7 +39,8 @@ aimaestro-agent.sh session exec <agent> <command...>
 - `aimaestro-agent.sh module list` shows the AI Maestro Modules on this host (features that plug into AI Maestro itself: meetings, the Jarvis cerebellum, company brains), loaded or not and why. `module add <repo> [--ref <x>]` clones one, pinned to a commit; it loads at the next restart of AI Maestro and runs inside it, so add only modules the operator trusts. `module add <file.tgz | https://...tgz>` installs or updates a module from a signed package (commercial modules come this way): AI Maestro checks the publisher's signature and every file first. `module update <name>` shows what changed upstream and `--yes` applies it; `module remove <name> --yes` deletes it. Each takes effect at the next restart.
 - Types: `simple` (default, one session), `lola` (one session on the lolabot framework) or `jarvis` (the session plus a cerebellum, a fast voice at the agent's devices; `--cerebellum when-used` (default) or `always`). Jarvis needs the private Jarvis module on the host; without it the agent answers through its session.
 - Trust levels: `supervised` (default), `planOnly`, `trustEdits`, `smartAuto`, `fullAutonomy`. On `wake`, `-T` applies to that session only.
-- `delete` kills the agent's sessions, marks it deleted in the registry and removes its AMP messaging directory; the project folder and the agent's data stay on disk. Confirm with the user before deleting.
+- `delete` kills the agent's sessions and marks it deleted in the registry; the project folder and the agent's data stay on disk, and its messages are kept for 30 days. Confirm with the user before deleting.
+- `restore <agent>` brings a deleted agent back within those 30 days: same id, key and messages, asleep. Without a name it lists the deleted agents of this host. Not possible after `delete --hard`.
 - `restart` cannot restart the session you are running in.
 
 ## Model access: which account an agent uses

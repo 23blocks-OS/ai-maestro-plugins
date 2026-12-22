@@ -89,10 +89,12 @@ Agent: backend-api
 ## Delete Agent — What It Does
 
 1. Validates the agent exists and that `--confirm` was passed
-2. Calls `DELETE /api/agents/<id>` (a soft delete): kills the agent's tmux sessions, marks it deleted in the registry and removes its AMP messaging directory
+2. Calls `DELETE /api/agents/<id>` (a soft delete): kills the agent's tmux sessions, marks it deleted in the registry and puts its messages aside for 30 days
 3. Leaves the project folder and the agent's data (`~/.aimaestro/agents/<id>/`) on disk
 
-With `--hard` it calls `DELETE /api/agents/<id>?hard=true`: AI Maestro backs the agent up, removes it from the registry and deletes `~/.aimaestro/agents/<id>/`. The project folder stays.
+With `--hard` it calls `DELETE /api/agents/<id>?hard=true`: AI Maestro backs the agent up, removes it from the registry and deletes `~/.aimaestro/agents/<id>/`. The project folder stays. `restore` cannot undo a `--hard` delete.
+
+`restore <agent>` calls `POST /api/agents/<id>/restore` within 30 days of a soft delete. It fails when another agent took the name or the folder. An API key at another provider does not come back: register again there.
 
 `--keep-folder` and `--keep-data` are still accepted, so old scripts keep working, but they change nothing.
 
