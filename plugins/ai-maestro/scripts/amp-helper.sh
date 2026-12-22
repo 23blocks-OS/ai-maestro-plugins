@@ -2836,6 +2836,7 @@ upload_attachment() {
 
     if [ "$init_http" != "200" ] && [ "$init_http" != "201" ]; then
         echo "Error: Failed to initiate attachment upload (HTTP ${init_http})" >&2
+        [ "$init_http" = "404" ] && echo "  This provider does not take attachments." >&2
         local err_msg
         err_msg=$(echo "$init_result" | jq -r '.error // .message // "Unknown error"' 2>/dev/null)
         [ -n "$err_msg" ] && [ "$err_msg" != "null" ] && echo "  ${err_msg}" >&2

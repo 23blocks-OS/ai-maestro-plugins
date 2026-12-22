@@ -587,14 +587,16 @@ case "$CMD" in
     sub="${1:-}"; shift || true
     case "$sub" in
       list)
-        found=0
+        found=0; answered=0
         while IFS='|' read -r hid base; do
           [ -n "$base" ] || continue
           body=$(peer_get "${base%/}/api/orgs")
           [ -n "$body" ] || continue
+          answered=1
           rows=$(printf '%s' "$body" | jq -r --arg h "$hid" '.defaultOrg as $d | .organizations[]? | "\(.id)  \(.name)\(if .description then "  - " + .description else "" end)  [\($h)]\(if .id == $d then "  (default)" else "" end)"')
           [ -z "$rows" ] || { printf '%s\n' "$rows"; found=1; }
         done < <(hosts_lines)
+        [ "$answered" -eq 1 ] || die "No host answered: organizations do not work from this machine"
         [ "$found" -eq 1 ] || echo "No organization records. (Agents can still carry an org:<id> tag.)"
         ;;
       add)
@@ -655,14 +657,16 @@ case "$CMD" in
         echo "Project ${hid:-$(printf '%s' "$res" | jq -r '.project.hostId')}:$(printf '%s' "$res" | jq -r '.project.id')  $pname"
         ;;
       list)
-        found=0
+        found=0; answered=0
         while IFS='|' read -r hid base; do
           [ -n "$base" ] || continue
           body=$(peer_get "${base%/}/api/projects")
           [ -n "$body" ] || continue
+          answered=1
           rows=$(printf '%s' "$body" | jq -r --arg h "$hid" '.projects[]? | "\($h):\(.id[0:8])  \(.status | . + (" " * (6 - length)))  \(.name)  (\(.counts.open) open\(if .counts.waiting > 0 then ", \(.counts.waiting) waiting" else "" end))  [\($h)]"')
           [ -z "$rows" ] || { printf '%s\n' "$rows"; found=1; }
         done < <(hosts_lines)
+        [ "$answered" -eq 1 ] || die "No host answered: projects do not work from this machine"
         [ "$found" -eq 1 ] || echo "No projects."
         ;;
       show)

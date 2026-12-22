@@ -4,7 +4,7 @@
 # push. It is signalling only: the person sees who is calling and answers or declines; there is no
 # audio yet. Use it when a person must act now and a message would wait; otherwise send a message.
 #
-# Version: 1.0.1
+# Version: 1.0.2
 set -u -o pipefail
 
 API="${AIMAESTRO_API:-http://localhost:23000}"
@@ -102,6 +102,7 @@ event() {
 
 case "$CMD" in
   people)
+    call_api GET "$API/api/people" >/dev/null  # this host must answer: an empty list is not a failure
     all_people | jq -r '"\(.displayName)\t\(.email // "-")\t\(.id)\t(\(.hostId))"'
     ;;
 
@@ -118,6 +119,7 @@ case "$CMD" in
         *) die "Unknown option: $1" ;;
       esac
     done
+    call_api GET "$API/api/people" >/dev/null
     PEOPLE=$(all_people)
     MATCH=$(printf '%s\n' "$PEOPLE" | jq -c --arg w "$WHO" 'select(.id == $w or ((.displayName // "") | ascii_downcase) == ($w | ascii_downcase) or ((.email // "") | ascii_downcase) == ($w | ascii_downcase))')
     COUNT=$(printf '%s' "$MATCH" | grep -c . || true)
@@ -159,7 +161,7 @@ case "$CMD" in
     done
     END=$(( $(date +%s) + LIMIT ))
     while :; do
-      STATE=$(call_api GET "$API/api/calls/$ID" | jq -r '.call.state')
+      STATE=$(call_api GET "$API/api/calls/$ID" | jq -r '.call.state') || exit 1
       case "$STATE" in
         accepted|connected) echo "$STATE"; exit 0 ;;
         rejected|canceled|timed_out|failed|ended) echo "$STATE"; exit 2 ;;
