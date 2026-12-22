@@ -196,6 +196,26 @@ for provider_file in "${AMP_REGISTRATIONS_DIR}"/*.json; do
     fi
 done
 
+# Tell the provider that holds the file that it arrived, so it deletes it now (AMP 08 "Confirm a Received Attachment").
+# The address comes from this agent's own registration, never from the message: its url only picks the registration.
+# Best effort: without it the provider deletes the file later by itself.
+confirm_attachment_received() {
+    local att_id="$1" origin file reg base key
+    origin=$(printf '%s' "$2" | sed -nE 's#^(https?://[^/?\#]+).*#\1#p')
+    [ -n "$origin" ] || return 0
+    for file in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$file" ] || continue
+        reg=$(cat "$file")
+        base=$(amp_registration_base "$reg" 2>/dev/null)
+        [[ "$base" == "$origin/"* ]] || continue
+        key=$(echo "$reg" | jq -r '.apiKey // empty' 2>/dev/null)
+        [ -n "$key" ] || continue
+        printf 'Authorization: Bearer %s\n' "$key" | curl -s -o /dev/null --connect-timeout 5 --max-time 10 \
+            -X DELETE -H @- "${base}/attachments/${att_id}" || true
+        return 0
+    done
+}
+
 # Download attachments
 DOWNLOADED=0
 FAILED=0
@@ -242,6 +262,7 @@ download_single_attachment() {
     if [ $? -eq 0 ]; then
         echo "  ✅ Saved: ${result}"
         DOWNLOADED=$((DOWNLOADED + 1))
+        confirm_attachment_received "$att_id" "$(echo "$att_json" | jq -r '.url // .download_url // empty')"
     else
         echo "  ❌ Failed: ${att_filename}"
         FAILED=$((FAILED + 1))
