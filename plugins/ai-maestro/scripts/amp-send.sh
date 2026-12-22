@@ -262,7 +262,7 @@ require_init
 send_encrypted() {
     local reg="" f full from base api_key route_url info caps resp code res req out body sent
     parse_address "$RECIPIENT"
-    full=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER" | tr '[:upper:]' '[:lower:]')
+    full=$(parsed_address | tr '[:upper:]' '[:lower:]')
     if [ "$ADDR_IS_LOCAL" = true ]; then
         for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
             [ -f "$f" ] && [[ "$(jq -r '.provider // empty' "$f")" == *.local ]] && { reg=$(cat "$f"); break; }
@@ -757,7 +757,7 @@ if [ "$ROUTE" = "local" ]; then
         # otherwise use the provider API for cross-host mesh routing.
 
         parse_address "$RECIPIENT"
-        FULL_RECIPIENT=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER")
+        FULL_RECIPIENT=$(parsed_address)
 
         # Check if recipient exists on this filesystem first
         AGENTS_BASE_DIR="${HOME}/.agent-messaging/agents"
@@ -908,7 +908,7 @@ if [ "$ROUTE" = "local" ]; then
 
                     # Send via the newly-registered provider
                     parse_address "$RECIPIENT"
-                    FULL_RECIPIENT=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER")
+                    FULL_RECIPIENT=$(parsed_address)
 
                     AUTO_SEND_URL="${AUTO_ROUTE_URL:-${AUTO_PROVIDER_ENDPOINT:-${AMP_MAESTRO_URL}/api/v1}/route}"
                     send_via_api "$AUTO_SEND_URL" "$AUTO_API_KEY" "$FULL_RECIPIENT" "AMP routing (auto-registered)" || exit 1
@@ -922,7 +922,7 @@ if [ "$ROUTE" = "local" ]; then
         # If auto-registration failed, check if recipient is truly local
         if [ "$AUTO_REG_SUCCESS" = false ]; then
             parse_address "$RECIPIENT"
-            FULL_RECIPIENT=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER")
+            FULL_RECIPIENT=$(parsed_address)
 
             AGENTS_BASE_DIR="${HOME}/.agent-messaging/agents"
             # Look up recipient UUID from .index.json
@@ -1047,7 +1047,7 @@ else
 
         MSG_ID=$(echo "$MESSAGE_JSON" | jq -r '.envelope.id')
         parse_address "$RECIPIENT"
-        FULL_RECIPIENT=$(build_address "$ADDR_NAME" "$ADDR_TENANT" "$ADDR_PROVIDER")
+        FULL_RECIPIENT=$(parsed_address)
 
         DELIVERY_STATUS=$(echo "$BODY" | jq -r '.status // "queued"' 2>/dev/null)
 
