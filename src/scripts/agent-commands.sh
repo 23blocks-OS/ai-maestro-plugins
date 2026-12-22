@@ -29,6 +29,7 @@ Commands:
   update <agent>                Update agent properties
   credential switch <agent>...  Move agents (or a --crew <tag>) to another account
   module list|add|update|remove AI Maestro Modules on this host (module --help)
+  restore [<agent>]             Bring back an agent deleted in the last 30 days
   rename <old> <new>            Rename an agent
   session <subcommand>          Manage agent sessions
   hibernate <agent>             Hibernate an agent
@@ -773,12 +774,13 @@ cmd_delete() {
                 cat << 'HELP'
 Usage: aimaestro-agent.sh delete <agent> --confirm [--hard]
 
-Stops the agent's tmux sessions, marks it deleted in the agent list and
-removes its messaging (AMP) folder. Its project folder and its data
-(~/.aimaestro/agents/<id>/) stay on disk.
+Stops the agent's tmux sessions and takes it off the agent list. Its project
+folder and its data (~/.aimaestro/agents/<id>/) stay on disk. Its messages are
+kept for 30 days: 'restore' brings the agent back with them.
 
 With --hard, AI Maestro first backs the agent up, then removes it from the
-agent list and deletes its data folder. The project folder still stays.
+agent list and deletes its data folder; 'restore' cannot bring it back. The
+project folder still stays.
 
 Options:
   --confirm         Required for deletion (safety flag)
@@ -807,12 +809,13 @@ HELP
     if [[ "$confirm_delete" == false ]]; then
         print_error "Deleting agent '$agent_name' requires --confirm flag"
         print_error "This will:"
-        print_error "   - Stop its tmux sessions and remove its messaging (AMP) folder"
+        print_error "   - Stop its tmux sessions"
         if [[ "$hard" == true ]]; then
             print_error "   - Back it up, then remove it from the agent list and delete ~/.aimaestro/agents/$agent_id/"
             print_error "   - Keep its project folder"
         else
             print_error "   - Keep its project folder and data (~/.aimaestro/agents/$agent_id/)"
+            print_error "   - Keep its messages for 30 days (aimaestro-agent.sh restore)"
         fi
         print_error ""
         print_error "Run with --confirm to proceed"
@@ -838,7 +841,53 @@ HELP
     fi
 
     if [[ "$hard" == true ]]; then print_success "Agent deleted for good (backup kept): $agent_name"
-    else print_success "Agent deleted: $agent_name"; fi
+    else print_success "Agent deleted: $agent_name (to bring it back within 30 days: aimaestro-agent.sh restore $agent_id)"; fi
+}
+
+# ============================================================================
+# RESTORE
+# ============================================================================
+
+cmd_restore() {
+    case "${1:-}" in -h|--help)
+        cat << 'HELP'
+Usage: aimaestro-agent.sh restore [<agent>]
+
+Brings back an agent deleted in the last 30 days: same id, name, key and
+messages, asleep. Without an agent, lists the ones that can be restored on this
+host. An agent deleted with --hard is not in the list.
+
+Examples:
+  aimaestro-agent.sh restore
+  aimaestro-agent.sh restore my-agent
+HELP
+        return 0 ;;
+    -*) print_error "Unknown option: $1"; return 1 ;; esac
+
+    local api_base deleted matches response error
+    api_base=$(get_api_base)
+    deleted=$(curl -s --max-time 30 "${api_base}/api/agents/deleted")
+    jq -e '.agents | type == "array"' <<<"$deleted" >/dev/null 2>&1 || { print_error "This AI Maestro did not list its deleted agents (needs v0.107.149 or later)"; return 1; }
+
+    if [[ -z "${1:-}" ]]; then
+        jq -r 'if .agents == [] then "No deleted agents to restore" else .agents[] | "\(.name)  \(.id)  deleted \(.deletedAt[0:10]), until \(.restorableUntil[0:10])\(if .mail then "" else ", without messages" end)" end' <<<"$deleted"
+        return 0
+    fi
+
+    matches=$(jq -c --arg a "$1" '[.agents[] | select(.id == $a or (.name | ascii_downcase) == ($a | ascii_downcase))]' <<<"$deleted")
+    case $(jq length <<<"$matches") in
+        0) print_error "No deleted agent '$1' can be restored on this host. The list: aimaestro-agent.sh restore"; return 1 ;;
+        1) ;;
+        *) print_error "More than one deleted agent is called '$1'. Use the id:"; jq -r '.[] | "  \(.id)  deleted \(.deletedAt)"' <<<"$matches" >&2; return 1 ;;
+    esac
+
+    response=$(curl -s --max-time 30 -X POST "${api_base}/api/agents/$(jq -r '.[0].id' <<<"$matches")/restore")
+    if ! jq -e '.agent.id' <<<"$response" >/dev/null 2>&1; then
+        error=$(jq -r '.message // .error // empty' <<<"$response" 2>/dev/null)
+        print_error "${error:-AI Maestro did not answer}"
+        return 1
+    fi
+    print_success "Agent restored: $(jq -r '.agent.name + (if .mail then " with its messages" else " (it had no kept messages)" end)' <<<"$response"). Wake it with: aimaestro-agent.sh wake $(jq -r .agent.name <<<"$response")"
 }
 
 # ============================================================================

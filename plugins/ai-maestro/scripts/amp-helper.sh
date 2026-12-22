@@ -2159,17 +2159,16 @@ list_inbox() {
         return 0
     fi
 
-    # Use jq slurp to read all files at once, then filter and sort
+    # Slurp all files, then filter and sort. Through a pipe: thousands of paths do not fit on one command line
     # Check both .metadata.status (old) and .local.status (new)
     if [ -n "$status_filter" ] && [ "$status_filter" != "all" ]; then
-        jq -s --arg status "$status_filter" \
+        printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s --arg status "$status_filter" \
             '[.[] | select(
                 (.local.status // .metadata.status // "unread") == $status or
                 ($status == "unread" and (.local.status // .metadata.status) == null)
-            )] | sort_by(.envelope.timestamp) | reverse' \
-            "${msg_files[@]}"
+            )] | sort_by(.envelope.timestamp) | reverse'
     else
-        jq -s 'sort_by(.envelope.timestamp) | reverse' "${msg_files[@]}"
+        printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s 'sort_by(.envelope.timestamp) | reverse'
     fi
 }
 
@@ -2859,11 +2858,14 @@ upload_attachment() {
     # Step 2: Upload the file content
     if [ -n "$upload_url" ]; then
         echo "    Uploading $(format_file_size "$file_size")..." >&2
-        local upload_response
-        upload_response=$(curl -s -w "\n%{http_code}" --connect-timeout 10 --max-time 120 \
-            -X PUT "$upload_url" \
-            -H "Content-Type: ${content_type}" \
-            --data-binary "@${filepath}" 2>&1)
+        local upload_response try
+        # Once more after a lost connection: the link stays valid, so sending the same bytes again is safe
+        for try in 1 2; do
+            upload_response=$(curl -s -w "\n%{http_code}" --connect-timeout 10 --max-time 120 \
+                -X PUT "$upload_url" \
+                -H "Content-Type: ${content_type}" \
+                --data-binary "@${filepath}" 2>&1) && break
+        done
 
         local upload_http
         upload_http=$(echo "$upload_response" | tail -n1)
@@ -2914,6 +2916,8 @@ upload_attachment() {
         if [ "$status_http" = "200" ]; then
             scan_status=$(echo "$status_result" | jq -r '.scan_status // "clean"')
             download_url=$(echo "$status_result" | jq -r '.url // .download_url // empty')
+            # The provider's reason, cleaned: it goes to the agent's screen
+            [ "$scan_status" = "rejected" ] && echo "$status_result" | jq -r '.message // empty | gsub("[[:cntrl:]]"; " ") | .[0:300] | select(. != "") | "  The provider refused this file: " + .' >&2
         else
             # Provider may not support polling — leave as pending (don't assume clean)
             break
