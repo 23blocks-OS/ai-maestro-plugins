@@ -493,7 +493,7 @@ if [ ${#ATTACH_FILES[@]} -gt 0 ]; then
             [ -f "$provider_file" ] || continue
             prov=$(jq -r '.provider // empty' "$provider_file" 2>/dev/null)
             if [[ "$prov" == *.local ]]; then
-                UPLOAD_API_URL=$(jq -r '.apiUrl // empty' "$provider_file" 2>/dev/null)
+                UPLOAD_API_URL=$(amp_registration_base "$(cat "$provider_file")" 2>/dev/null)
                 UPLOAD_API_KEY=$(jq -r '.apiKey // empty' "$provider_file" 2>/dev/null)
                 break
             fi
@@ -501,7 +501,7 @@ if [ ${#ATTACH_FILES[@]} -gt 0 ]; then
     else
         REG_FILE="${AMP_REGISTRATIONS_DIR}/${SEND_PROVIDER}.json"
         if [ -f "$REG_FILE" ]; then
-            UPLOAD_API_URL=$(jq -r '.apiUrl // empty' "$REG_FILE" 2>/dev/null)
+            UPLOAD_API_URL=$(amp_registration_base "$(cat "$REG_FILE")" 2>/dev/null)
             UPLOAD_API_KEY=$(jq -r '.apiKey // empty' "$REG_FILE" 2>/dev/null)
         fi
     fi

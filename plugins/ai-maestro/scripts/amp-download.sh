@@ -190,7 +190,7 @@ for provider_file in "${AMP_REGISTRATIONS_DIR}"/*.json; do
     [ -f "$provider_file" ] || continue
     prov=$(jq -r '.provider // empty' "$provider_file" 2>/dev/null)
     if [ "$prov" = "aimaestro.local" ] || [ "$prov" = "${AMP_PROVIDER_DOMAIN}" ]; then
-        DL_API_URL=$(jq -r '.apiUrl // empty' "$provider_file" 2>/dev/null)
+        DL_API_URL=$(amp_registration_base "$(cat "$provider_file")" 2>/dev/null)
         DL_API_KEY=$(jq -r '.apiKey // empty' "$provider_file" 2>/dev/null)
         break
     fi
