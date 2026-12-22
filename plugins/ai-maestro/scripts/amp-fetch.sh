@@ -109,6 +109,26 @@ ack_message() {
         >/dev/null 2>&1 || true
 }
 
+# The tenant to compare a fetched message's sender with (determine_trust_level): the sender's own when the whole
+# domain equals that of this agent's address at the provider, otherwise a value no address can have, so the message is
+# external. A provider other than a *.local one must also say "verified" itself (its security block): it knows
+# when a sender no longer counts as a member of the workspace; without that word the message stays external.
+# Args: sender address, this agent's address at the provider, provider, the provider's security block (JSON or empty)
+amp_fetch_tenant() {
+    local from own provider="$3" prov_sec="$4"
+    from=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    own=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+    if [[ "$from" == *"@"* ]] && [[ "$own" == *"@"* ]] && [ "${from##*@}" = "${own##*@}" ]; then
+        if [[ "$provider" == *.local ]] || \
+           [ "$(printf '%s' "$prov_sec" | jq -r '.trust // .trust_level // empty' 2>/dev/null)" = "verified" ]; then
+            parse_address "$from"
+            printf '%s' "${ADDR_TENANT:-default}"
+            return 0
+        fi
+    fi
+    printf '/other'
+}
+
 # Get list of providers to fetch from
 if [ -n "$PROVIDER" ]; then
     PROVIDER_LOWER=$(echo "$PROVIDER" | tr '[:upper:]' '[:lower:]')
@@ -269,7 +289,9 @@ for provider in "${PROVIDERS[@]}"; do
             # Apply security module if available (an encrypted message is checked and scanned at intake, below)
             if [ "$msg_encrypted" = false ] && type apply_content_security &>/dev/null; then
                 load_config 2>/dev/null || true
-                msg=$(apply_content_security "$msg" "${AMP_TENANT:-default}" "$sig_valid")
+                # "Same tenant" is this agent's workspace AT THIS PROVIDER (its address there), never the local
+                # AMP_TENANT: the two names are unrelated, and a workspace of the same name elsewhere is a stranger.
+                msg=$(apply_content_security "$msg" "$(amp_fetch_tenant "$msg_from" "$EXTERNAL_ADDRESS" "$provider" "$prov_sec")" "$sig_valid")
             fi
 
             # Add additional metadata (including signature verification status)
