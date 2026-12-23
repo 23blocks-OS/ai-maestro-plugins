@@ -115,8 +115,10 @@ require_init
 # Get messages
 # End-to-end encrypted messages are decrypted and checked at intake (AMP 14.6), so the list shows real subjects
 amp_e2e_intake_pending
-MESSAGES=$(list_inbox "$STATUS_FILTER")
-COUNT=$(echo "$MESSAGES" | jq 'length')
+if ! MESSAGES=$(list_inbox "$STATUS_FILTER") || ! COUNT=$(echo "$MESSAGES" | jq -e 'length'); then
+    echo "Error: the inbox could not be read. It is NOT empty: ${AMP_INBOX_DIR}" >&2
+    exit 1
+fi
 
 # Apply limit
 MESSAGES=$(echo "$MESSAGES" | jq ".[:${LIMIT}]")

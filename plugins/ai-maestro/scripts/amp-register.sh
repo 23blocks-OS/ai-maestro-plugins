@@ -11,6 +11,8 @@
 #   amp-register --provider crabmail.ai --user-key uk_xxx --name myagent
 #   AMP_USER_KEY=uk_xxx amp-register --provider crabmail.ai   # key kept out of ps
 #
+#   amp-register --provider crabmail.ai --link              # no key: a person approves a link
+#
 # For providers that don't require user key (legacy):
 #   amp-register --provider myprovider.com --tenant mycompany
 #
@@ -67,6 +69,96 @@ provider_requires_user_key() {
     esac
 }
 
+# =============================================================================
+# Register with an approval link (AMP spec 17, device-approval:v1)
+# =============================================================================
+# The first run asks for a link, prints it and ends with 75 ("not yet"), so an agent can show the link to its person.
+# The same command again polls for the answer. Sets HTTP_CODE and BODY as a normal registration would.
+device_field() { printf '%s' "$1" | jq -r "$2 // empty" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-500; }
+
+device_stop() { rm -f "$DEVICE_FILE"; echo "Error: $1" >&2; exit 1; }
+
+device_register() {
+    [[ "$PROVIDER_LOWER" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "Error: invalid provider name" >&2; exit 1; }
+    DEVICE_FILE="${AMP_DIR}/device-request-${PROVIDER_LOWER}.json"
+    local api="${API_URL%/}" now req resp code body url user_code interval expires last host ts sig until status n
+    api="${api%/v1}"
+    now=$(date +%s)
+    if [ -f "$DEVICE_FILE" ] && ! jq -e --arg a "$api" --arg n "$NAME" --arg f "$AMP_FINGERPRINT" --argjson now "$now" \
+        '.api == $a and .name == $n and .fingerprint == $f and .expires > $now' "$DEVICE_FILE" >/dev/null 2>&1; then
+        rm -f "$DEVICE_FILE"
+    fi
+
+    if [ ! -f "$DEVICE_FILE" ]; then
+        req=$(jq -cn --arg n "$NAME" --arg k "$PUBLIC_KEY_HEX" --arg t "$TENANT" --arg d "$KEY_DELIVERY" \
+            '{agent_name: $n, public_key: $k, key_algorithm: "Ed25519"}
+             + (if $t != "" then {tenant: $t} else {} end) + (if $d == "claim" then {key_delivery: $d} else {} end)')
+        resp=$(_amp_register_post "${api}/v1/auth/device-requests" "$req" "")
+        code=$(printf '%s\n' "$resp" | tail -n1); body=$(printf '%s\n' "$resp" | sed '$d')
+        case "$code" in
+            200|201) ;;
+            404) echo "Error: ${PROVIDER} does not offer approval links. Use --user-key." >&2; exit 1 ;;
+            *) echo "Error: no approval link (HTTP ${code}: $(device_field "$body" '.message // .error'))" >&2; exit 1 ;;
+        esac
+        url=$(device_field "$body" '.verification_url_complete // .verification_url')
+        user_code=$(device_field "$body" '.user_code')
+        [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]] && \
+            [[ "$user_code" =~ ^[A-Za-z0-9\ -]{6,20}$ ]] || { echo "Error: the provider's answer has no usable link" >&2; exit 1; }
+        # Written before the link is shown, so an approval is never lost (17.2.2)
+        ( umask 077; printf '%s' "$body" | jq -e --arg a "$api" --arg n "$NAME" --arg f "$AMP_FINGERPRINT" --argjson now "$now" \
+            'select(.device_code | type == "string" and test("^[A-Za-z0-9_-]{22,86}$"))
+             | {api: $a, name: $n, fingerprint: $f, device_code, last: 0,
+                expires: ($now + ([(.expires_in | numbers), 900] | min)), interval: ([(.poll_interval // .interval // 5 | numbers), 5] | max)}' \
+            > "$DEVICE_FILE" ) || device_stop "the provider's answer is not a device request"
+        echo "Show this link to the person who owns this agent. They sign in and approve it:"
+        echo ""
+        echo "  ${url}"
+        echo ""
+        echo "  Code:            ${user_code}   (the page must show the same one)"
+        echo "  Key fingerprint: ${AMP_FINGERPRINT}"
+        echo ""
+        echo "The link works for $(( ($(jq -r .expires "$DEVICE_FILE") - now) / 60 )) minutes. After the approval, run the same command again."
+        exit 75
+    fi
+
+    # The host comes from the URL this agent was configured with, never from an answer (17.4.1)
+    host=$(printf '%s' "$api" | sed -E 's#^[A-Za-z]+://##; s#/.*$##' | tr '[:upper:]' '[:lower:]')
+    case "$api" in [hH][tT][tT][pP][sS]:*) host="${host%:443}" ;; *) host="${host%:80}" ;; esac
+    expires=$(jq -r .expires "$DEVICE_FILE"); interval=$(jq -r .interval "$DEVICE_FILE"); last=$(jq -r .last "$DEVICE_FILE")
+    local device_code; device_code=$(jq -r .device_code "$DEVICE_FILE")
+    # An agent's shell often stops a command after two minutes: end before that, the next run goes on
+    until=$((now + 90))
+    echo "Asking ${PROVIDER} for the answer..."
+    while :; do
+        ts="$(date +%s)000"; [ "$ts" -gt "$last" ] || ts=$((last + 1))
+        last=$ts
+        n=$(jq -c --argjson l "$last" --argjson i "$interval" '.last = $l | .interval = $i' "$DEVICE_FILE") && printf '%s\n' "$n" > "$DEVICE_FILE"
+        sig=$(sign_message "amp-device-poll:v1|${host}|${device_code}|${ts}" 2>/dev/null) || sig=""
+        [ -n "$sig" ] || { echo "Error: could not sign with this agent's key (needs OpenSSL 3)" >&2; exit 1; }
+        resp=$(_amp_register_post "${api}/v1/auth/device-requests/poll" \
+            "$(jq -c --arg s "$sig" '{device_code, timestamp_ms: .last, signature: $s}' "$DEVICE_FILE")" "") || true
+        code=$(printf '%s\n' "$resp" | tail -n1); body=$(printf '%s\n' "$resp" | sed '$d')
+        status=$(device_field "$body" '.status // .error')
+        case "$status" in
+            approved) HTTP_CODE=200; BODY="$body"; return 0 ;;
+            denied) device_stop "not approved, or the approval is no longer valid. Run the command again for a new link." ;;
+            expired|invalid_device_code) device_stop "the link has expired. Run the command again for a new one." ;;
+            invalid_signature|invalid_request) device_stop "the provider refused the request (${status})" ;;
+            slow_down) n=$(device_field "$body" '.poll_interval | numbers | floor'); [ "${n:-0}" -gt "$interval" ] && interval=$n || interval=$((interval + 5)) ;;
+            stale_timestamp) n=$(device_field "$body" '.details.last_timestamp_ms | numbers | floor'); [ "${n:-0}" -gt "$last" ] && last=$n ;;
+            rate_limited) interval=$((interval * 2)) ;;
+            *) ;;  # pending, or no usable answer: ask again (17.5)
+        esac
+        now=$(date +%s)
+        [ "$now" -lt "$expires" ] || device_stop "the link has expired. Run the command again for a new one."
+        if [ $((now + interval)) -gt "$until" ]; then
+            echo "Not approved yet. Run the same command again to go on waiting."
+            exit 75
+        fi
+        sleep "$interval"
+    done
+}
+
 # Parse arguments
 PROVIDER=""
 TENANT=""
@@ -76,6 +168,7 @@ USER_KEY=""
 export -n USER_KEY  # a USER_KEY exported by the caller must not reach curl, jq or openssl
 MAKE_PRIMARY=false
 FORCE=false
+LINK=false
 KEY_DELIVERY="response"
 
 show_help() {
@@ -87,6 +180,8 @@ show_help() {
     echo "  --provider, -p PROVIDER   Provider domain (e.g., crabmail.ai)"
     echo ""
     echo "Authentication (one of):"
+    echo "  --link                    No key: prints a link that the agent's person opens and approves."
+    echo "                            Exit code 75 means not approved yet: run the same command again"
     echo "  --user-key, -k KEY        User Key from provider dashboard (e.g., uk_xxx)"
     echo "  --token TOKEN             Alias for --user-key"
     echo "  AMP_USER_KEY (env)        The User Key from the environment, so it does not show in ps;"
@@ -111,7 +206,7 @@ show_help() {
     echo "  --help, -h                Show this help"
     echo ""
     echo "Supported providers:"
-    echo "  - crabmail.ai            Crabmail (requires --user-key)"
+    echo "  - crabmail.ai            Crabmail (--link or --user-key)"
     echo ""
     echo "Examples:"
     echo "  # Register with Crabmail (get user key from dashboard)"
@@ -160,6 +255,10 @@ while [[ $# -gt 0 ]]; do
             FORCE=true
             shift
             ;;
+        --link)
+            LINK=true
+            shift
+            ;;
         --primary)
             MAKE_PRIMARY=true
             shift
@@ -204,13 +303,16 @@ esac
 PROVIDER_LOWER=$(echo "$PROVIDER" | tr '[:upper:]' '[:lower:]')
 
 # Check if provider requires user key
-if provider_requires_user_key "$PROVIDER_LOWER"; then
+if [ "$LINK" = true ]; then
+    USER_KEY=""
+elif provider_requires_user_key "$PROVIDER_LOWER"; then
     if [ -z "$USER_KEY" ]; then
         echo "Error: ${PROVIDER} requires a User Key for registration"
         echo ""
         echo "Get your User Key from the ${PROVIDER} dashboard, then run:"
         echo "  amp-register --provider ${PROVIDER} --user-key uk_xxx"
         echo "or set AMP_USER_KEY in the environment instead of --user-key."
+        echo "Without a key: amp-register --provider ${PROVIDER} --link"
         echo ""
         exit 1
     fi
@@ -315,13 +417,17 @@ if [ "$KEY_DELIVERY" = "claim" ]; then
 fi
 
 # Send registration request
-echo "Sending registration request..."
-# A name that is already registered there may need a proof of this agent's key
-# (AMP spec 03; AI Maestro outside the agent's own session): amp_register_request in amp-helper.sh
-RESPONSE=$(amp_register_request "${API_URL}/v1/register" "$REG_REQUEST" "$AUTH_HEADER")
+if [ "$LINK" = true ]; then
+    device_register
+else
+    echo "Sending registration request..."
+    # A name that is already registered there may need a proof of this agent's key
+    # (AMP spec 03; AI Maestro outside the agent's own session): amp_register_request in amp-helper.sh
+    RESPONSE=$(amp_register_request "${API_URL}/v1/register" "$REG_REQUEST" "$AUTH_HEADER")
 
-HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
-BODY=$(echo "$RESPONSE" | sed '$d')
+    HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+    BODY=$(echo "$RESPONSE" | sed '$d')
+fi
 
 # Check response
 if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
@@ -349,6 +455,13 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
     # Use tenant from response if available (for user key auth)
     if [ -n "$RESP_TENANT" ]; then
         TENANT="$RESP_TENANT"
+    fi
+    # The person may have changed the name or the workspace (17.4.3): the address is what counts
+    if [ "$LINK" = true ]; then
+        [[ "$ADDRESS" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$ ]] || { echo "Error: the provider approved but sent no address" >&2; exit 1; }
+        NAME="${ADDRESS%%@*}"
+        _dom="${ADDRESS#*@}"
+        [ -n "$RESP_TENANT" ] || { TENANT=""; [ "$_dom" = "$PROVIDER_LOWER" ] || TENANT="${_dom%%.*}"; }
     fi
 
     # Build external address if not returned
@@ -426,6 +539,8 @@ if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
         echo "Nothing has been saved. Re-run; if it recurs, check disk permissions on ${AMP_REGISTRATIONS_DIR}." >&2
         exit 1
     fi
+
+    [ "$LINK" = true ] && rm -f "$DEVICE_FILE"
 
     # ── Patch config.json so the agent's own identity reflects the registration ──
     #

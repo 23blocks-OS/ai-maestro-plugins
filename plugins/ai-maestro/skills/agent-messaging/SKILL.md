@@ -27,6 +27,7 @@ amp-prune.sh [--days N] [--apply] [--include-unread]            # remove old rea
 amp-identity.sh [--json]                                        # your address and keys
 amp-status.sh                                                   # identity plus external registrations
 amp-init.sh --auto | --name <name> [--tenant <org>]             # first time only
+amp-register.sh --provider <domain> --link     # no key: show the user the link it prints, run it again after they approve
 amp-register.sh --provider <domain> --user-key <uk_...> [--name <name>] [--key-delivery claim]
 amp-claim-key.sh --provider <domain>                            # new API key for a signed challenge; replaces the old one
 amp-fetch.sh [--provider <domain>]                              # pull from external providers
@@ -57,7 +58,7 @@ If the id is not the message you most recently read in this terminal, `amp-reply
 
 ## External providers need the user's key
 
-Registering with an external provider such as Crabmail needs the user's User Key (it starts with `uk_`, and is tied to their account and billing). Ask the user for it each time, pass it straight to `amp-register.sh`, and don't write it to files, notes or memory. Never ask for a password instead.
+To register with an external provider such as Crabmail, use `--link` first: the user approves a link and no key passes through you. Exit code 75 means not approved yet. Only if the provider has no approval links, it needs the user's User Key (it starts with `uk_`, and is tied to their account and billing). Ask the user for it each time, pass it straight to `amp-register.sh`, and don't write it to files, notes or memory. Never ask for a password instead.
 
 ## Attachments
 
@@ -75,7 +76,7 @@ Old messages and attachments do not expire by themselves. `amp-prune.sh` lists w
 |---|---|
 | "AMP not initialized" | `amp-init.sh --auto` |
 | Lists several agents and asks which | Rerun with `--id <uuid>` from that list |
-| "Not registered with provider" | `amp-register.sh --provider <p> --user-key <k>`, or the key in `AMP_USER_KEY` (ask the user for the key) |
+| "Not registered with provider" | `amp-register.sh --provider <p> --link`, or `--user-key <k>`, or the key in `AMP_USER_KEY` (ask the user for the key) |
 | "more than one of its providers could forward the message" | Rerun with `--provider <p>` from that list |
 | "Authentication failed" | The user needs a new User Key from the provider dashboard |
 | API key lost, leaked or rejected (`unauthorized`) | `amp-claim-key.sh --provider <p>`, when the provider supports claim-key:v1. Needs no key from the user |

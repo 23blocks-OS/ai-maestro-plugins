@@ -2161,15 +2161,20 @@ list_inbox() {
 
     # Slurp all files, then filter and sort. Through a pipe: thousands of paths do not fit on one command line
     # Check both .metadata.status (old) and .local.status (new)
+    local filter='sort_by(.envelope.timestamp) | reverse' f
     if [ -n "$status_filter" ] && [ "$status_filter" != "all" ]; then
-        printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s --arg status "$status_filter" \
-            '[.[] | select(
+        filter='[.[] | select(
                 (.local.status // .metadata.status // "unread") == $status or
                 ($status == "unread" and (.local.status // .metadata.status) == null)
-            )] | sort_by(.envelope.timestamp) | reverse'
-    else
-        printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s 'sort_by(.envelope.timestamp) | reverse'
+            )] | '"$filter"
     fi
+    printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s --arg status "$status_filter" "$filter" 2>/dev/null && return 0
+
+    # One damaged file must not hide the others. Slow (one jq per file), so only after the fast way failed
+    for f in "${msg_files[@]}"; do
+        [ -e "$f" ] || continue  # moved or deleted meanwhile
+        jq -c 'select(type == "object")' "$f" 2>/dev/null || echo "Warning: unreadable message file, not shown: $f" >&2
+    done | jq -s --arg status "$status_filter" "$filter"
 }
 
 # Find message file by ID (searches flat and nested structures)
