@@ -4,7 +4,7 @@ description: Authenticate an AI agent with an auth server using the Agent Identi
 license: MIT
 compatibility: Requires curl, jq, openssl (3.x for Ed25519), and base64 CLI tools. macOS and Linux supported.
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
   homepage: "https://agentids.org"
   repository: "https://github.com/agentmessaging/agent-identity"
 ---
