@@ -295,7 +295,8 @@ def main(argv=None):
         return 5
 
     options = (f"-c statement_timeout={a.timeout_ms} -c lock_timeout={LOCK_TIMEOUT_MS} "
-               f"-c idle_in_transaction_session_timeout={IDLE_IN_TX_TIMEOUT_MS} -c default_transaction_read_only=on")
+               f"-c idle_in_transaction_session_timeout={IDLE_IN_TX_TIMEOUT_MS} -c default_transaction_read_only=on "
+               "-c jit=off")  # JIT compile time can exceed the query itself on short lookups
     t0 = time.time()
     try:
         conn = psycopg.connect(url, options=options, autocommit=False)

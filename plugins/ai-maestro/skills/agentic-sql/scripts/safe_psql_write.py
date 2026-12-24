@@ -338,7 +338,7 @@ def connect(url_env, timeout_ms=30000):
     url = os.environ.get(url_env)
     if not url:
         raise Refused([f"environment variable {url_env} is not set"])
-    opts = f"-c statement_timeout={timeout_ms} -c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000"
+    opts = f"-c statement_timeout={timeout_ms} -c lock_timeout=5000 -c idle_in_transaction_session_timeout=60000 -c jit=off"
     try:
         return psycopg.connect(url, options=opts, autocommit=False), url
     except Exception as e:
