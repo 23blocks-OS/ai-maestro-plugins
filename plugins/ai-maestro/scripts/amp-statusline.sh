@@ -113,34 +113,40 @@ esac
 
 input=$(cat)
 
-# Extract Claude Code session data
-MODEL=$(echo "$input" | jq -r '.model.display_name // "?"')
-PCT=$(echo "$input" | jq -r '.context_window.used_percentage // 0' | cut -d. -f1)
-# Absolute context size: a percentage hides cost on 1M-context models (79% of
-# 1M is ~790k tokens re-read on every step). Every token above 200k is billed
-# at the long-context rate (2x).
-CTX_TOKENS=$(echo "$input" | jq -r '.context_window.total_input_tokens // 0' | cut -d. -f1)
-OVER_200K=$(echo "$input" | jq -r '.exceeds_200k_tokens // false')
-COST=$(echo "$input" | jq -r '.cost.total_cost_usd // 0')
-CWD=$(echo "$input" | jq -r '.workspace.current_dir // empty')
+# Claude Code session data: one jq for all fields, one value per line in the order read below. Every session runs
+# this at least once a minute, so a process per field adds up. A field that is absent or malformed is an empty line.
+{
+    IFS= read -r MODEL; IFS= read -r PCT; IFS= read -r CTX_TOKENS; IFS= read -r OVER_200K; IFS= read -r COST
+    IFS= read -r CWD; IFS= read -r SESSION_NAME; IFS= read -r SESSION_ID; IFS= read -r MODEL_ID
+    IFS= read -r CTX_WINDOW; IFS= read -r EFFORT; IFS= read -r CACHE_WARM; IFS= read -r LIM_5H; IFS= read -r LIM_WK
+    IFS= read -r CACHE_EXPIRES; IFS= read -r TRANSCRIPT
+} < <(printf '%s\n' "$input" | jq -r '
+    def f(x): (try (x | tostring) catch "") // "" | gsub("[\r\n]+"; " ");
+    def limit(x): x // empty | "\(.used_percentage | floor) \(.resets_at)";
+    f(.model.display_name // "?"),
+    f(.context_window.used_percentage // 0),
+    f(.context_window.total_input_tokens // 0),
+    f(.exceeds_200k_tokens // false),
+    f(.cost.total_cost_usd // 0),
+    f(.workspace.current_dir // empty),
+    f(.session_name // empty),
+    f(.session_id // empty),
+    f(.model.id // empty),
+    f(.context_window.context_window_size // empty),
+    f(.effort.level // empty),
+    # a boolean: "true", "false", or empty when the block is absent
+    f(if .prompt_cache.warm == null then "" else .prompt_cache.warm end),
+    # Plan usage limits (subscriptions only; sent while the window is open): "pct resets_at"
+    f(limit(.rate_limits.five_hour)),
+    f(limit(.rate_limits.seven_day)),
+    f(.prompt_cache.expires_at // empty),
+    f(.transcript_path // empty)' 2>/dev/null | tr -d '\r')
+# CTX_TOKENS is the absolute context size: a percentage hides cost on 1M-context models (79% of 1M is ~790k tokens
+# re-read on every step). Every token above 200k is billed at the long-context rate (2x).
+PCT="${PCT%%.*}"; CTX_TOKENS="${CTX_TOKENS%%.*}"
 # Native Windows (Git Bash): Claude Code reports C:\Users\...; in bash's own form the home folder shortens to ~,
 # and echo -e below finds no backslashes to read as escapes (\a would ring the terminal bell)
 case "$CWD" in [A-Za-z]:\\*|[A-Za-z]:/*) command -v cygpath >/dev/null 2>&1 && CWD=$(cygpath -u "$CWD") ;; esac
-# Claude Code's native session name (set by `claude --name` / `/rename`). Present
-# only when a custom or AI-generated title exists; used below as an identity hint.
-SESSION_NAME=$(echo "$input" | jq -r '.session_name // empty')
-# Shown on row 2 and reported to AI Maestro (all optional; absent means unknown).
-SESSION_ID=$(echo "$input" | jq -r '.session_id // empty')
-MODEL_ID=$(echo "$input" | jq -r '.model.id // empty')
-CTX_WINDOW=$(echo "$input" | jq -r '.context_window.context_window_size // empty')
-EFFORT=$(echo "$input" | jq -r '.effort.level // empty')
-# prompt_cache.warm is a boolean: "true", "false", or empty when the block is absent.
-CACHE_WARM=$(echo "$input" | jq -r 'if .prompt_cache == null or .prompt_cache.warm == null then "" else (.prompt_cache.warm | tostring) end')
-# Plan usage limits (subscriptions only; Claude Code sends each window while it is open): "pct resets_at" or empty
-LIM_5H=$(echo "$input" | jq -r '.rate_limits.five_hour // empty | "\(.used_percentage | floor) \(.resets_at)"' 2>/dev/null)
-LIM_WK=$(echo "$input" | jq -r '.rate_limits.seven_day // empty | "\(.used_percentage | floor) \(.resets_at)"' 2>/dev/null)
-CACHE_EXPIRES=$(echo "$input" | jq -r '.prompt_cache.expires_at // empty')
-TRANSCRIPT=$(echo "$input" | jq -r '.transcript_path // empty')
 
 # --- Resolve AMP agent ---
 AGENTS_BASE="${HOME}/.agent-messaging/agents"
@@ -268,7 +274,15 @@ if [ -n "$AGENT_UUID" ]; then
     fi
 
     INBOX_DIR="${AGENTS_BASE}/${AGENT_UUID}/messages/inbox"
-    if [ -d "$INBOX_DIR" ]; then
+    # Reading every message on each render costs seconds of CPU in a big inbox. Keep the count, and count again
+    # only when a message or a folder (a new, moved or deleted message) is newer than the last count.
+    _unread_cache="${AGENTS_BASE}/${AGENT_UUID}/.unread-count"
+    if [ -d "$INBOX_DIR" ] && [ -s "$_unread_cache" ] && \
+       [ -z "$(find "$INBOX_DIR" -newer "$_unread_cache" -print 2>/dev/null | head -n 1)" ] && \
+       [[ "$(cat "$_unread_cache" 2>/dev/null)" =~ ^[0-9]+$ ]]; then
+        UNREAD=$(cat "$_unread_cache")
+    elif [ -d "$INBOX_DIR" ]; then
+        _count_start=$(TZ=UTC0 date +%Y%m%d%H%M.%S)
         # One jq process for the whole inbox (a few if the file list is huge).
         # A file that is not valid JSON makes jq fail, so fall back to counting
         # per file in that case.
@@ -283,6 +297,11 @@ if [ -n "$AGENT_UUID" ]; then
                 STATUS=$(jq -r '.local.status // .metadata.status // "unread"' "$msg_file" 2>/dev/null)
                 [ "$STATUS" = "unread" ] && UNREAD=$((UNREAD + 1))
             done < <(find "$INBOX_DIR" -name '*.json' -type f -print0 2>/dev/null)
+        fi
+        # Dated at the start of the count, so a change made during the count still counts as newer
+        if _unread_tmp=$(mktemp "${_unread_cache}.XXXXXX" 2>/dev/null); then
+            echo "$UNREAD" > "$_unread_tmp" && TZ=UTC0 touch -t "$_count_start" "$_unread_tmp" && \
+                mv "$_unread_tmp" "$_unread_cache" 2>/dev/null || rm -f "$_unread_tmp"
         fi
     fi
 fi
@@ -379,7 +398,7 @@ if [ -n "$AGENT_ADDRESS" ]; then
         if [ "$tail" = "$f" ]; then printf '%s' "$f"; else printf '…/%s' "$tail"; fi
     }
     # Length in characters (UTF-8 aware where the locale allows).
-    _len() { printf '%s' "$1" | wc -m | tr -d ' '; }
+    _len() { printf '%s' "${#1}"; }
 
     # The account (AI Maestro's Model access setting): red when the session uses another one
     ACCT_PLAIN=""; ACCT_PART=""

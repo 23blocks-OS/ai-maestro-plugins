@@ -1298,7 +1298,13 @@ amp_e2e_intake_file() {
     load_config >/dev/null 2>&1 || true
     local from trust keyfile req res
     from=$(jq -r '.envelope.from // empty' "$file")
-    trust=$(determine_trust_level "$from" true "${AMP_TENANT:-default}" 2>/dev/null) || trust="external"
+    # "Same tenant" is the whole domain the message was sent to, never the tenant name alone: a workspace of the same
+    # name elsewhere is a stranger. A provider other than a *.local one must also say "verified" (as in amp-fetch.sh)
+    trust=$(jq -r 'def domain: ascii_downcase | split("@")[1] // "";
+        (.envelope.from | domain) as $d
+        | if $d != "" and $d == (.envelope.to | domain)
+             and (($d | endswith(".local")) or ((.local.provider_security // {}) | (.trust // .trust_level) == "verified"))
+          then "verified" else "external" end' "$file" 2>/dev/null) || trust="external"
     keyfile=$(amp_sender_key_file "$from" 2>/dev/null) || keyfile=""
     # Otherwise the key pinned for the sender, or the one the sender's own provider serves (07, 14.3.3). A key that
     # differs from the pin goes along only so that amp-e2e.mjs fails the message as a key conflict
