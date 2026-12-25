@@ -198,6 +198,17 @@ for provider in "${PROVIDERS[@]}"; do
     BODY=$(echo "$RESPONSE" | sed '$d')
 
     if [ "$HTTP_CODE" = "200" ]; then
+        # The mailbox may have moved to another workspace of this provider: at once for mail to an address not known here
+        if [[ "$provider" != *.local ]]; then
+            if echo "$BODY" | jq -e --argjson own "$(amp_own_addresses_json)" \
+                'any(.messages[]?.envelope.to | strings | ascii_downcase; . as $t | $own | index($t) | not)' >/dev/null 2>&1; then
+                amp_registration_refresh "$REG_FILE" now
+            else
+                amp_registration_refresh "$REG_FILE"
+            fi
+            EXTERNAL_ADDRESS=$(jq -r '.address' "$REG_FILE")
+        fi
+
         # Parse messages
         MESSAGE_COUNT=$(echo "$BODY" | jq '.messages | length' 2>/dev/null || echo "0")
 
@@ -270,7 +281,9 @@ for provider in "${PROVIDERS[@]}"; do
 
             # Trust messages relayed through our registered provider
             # (an empty provider on either side never counts as a match)
+            # unless that provider itself says the signature is missing or wrong
             if [ -n "$msg_from_provider" ] && [ -n "$provider" ] && \
+               [ "$(printf '%s' "$prov_sec" | jq -r '.trust // .trust_level // empty' 2>/dev/null)" != "untrusted" ] && \
                { [ "$msg_from_provider" = "$provider" ] || \
                  [[ "$provider" == *".$msg_from_provider" ]] || \
                  [[ "$msg_from_provider" == *".$provider" ]]; }; then

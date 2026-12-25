@@ -1274,15 +1274,41 @@ amp_e2e_register_fields() {
     out=$(amp_e2e ensure 2>/dev/null) && printf '%s' "$out" | jq -ce '{encryption_keys, encryption_policy}' 2>/dev/null || echo '{}'
 }
 
-# Every address this agent answers to, lowercase, as a JSON array.
+# Every address this agent answers to, lowercase, as a JSON array. A former address still receives (AMP 22.5.6).
 amp_own_addresses_json() {
     local f
     {
         jq -r '.agent.address // empty' "$AMP_CONFIG" 2>/dev/null
         for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
-            [ -f "$f" ] && jq -r '.address // empty' "$f" 2>/dev/null
+            [ -f "$f" ] && jq -r '.address // empty, (.formerAddresses // [])[]' "$f" 2>/dev/null
         done
     } | tr '[:upper:]' '[:lower:]' | jq -R . | jq -sc 'map(select(. != "")) | unique'
+}
+
+# Ask a provider for this agent's address there now: the owner may have moved the mailbox to another workspace of the
+# same provider (AMP 22.5.6). Saves the new address and the former ones in the registration file. Asks at most once an
+# hour, unless "now" is given. Only addresses at the registration's own provider count. Never fails.
+# Args: registration file [now]
+amp_registration_refresh() {
+    local file="$1" stamp me new
+    stamp="$(dirname "$file")/.$(basename "$file" .json).address-checked"
+    [ "${2:-}" != "now" ] && [ -n "$(find "$stamp" -mmin -60 2>/dev/null)" ] && return 0
+    me=$(printf 'Authorization: Bearer %s\n' "$(jq -r '.apiKey // empty' "$file")" | \
+        curl -sf --connect-timeout 5 --max-time 15 "$(amp_registration_base "$(cat "$file")")/agents/me" -H @- 2>/dev/null) || return 0
+    : > "$stamp" 2>/dev/null || true
+    new=$(jq -ce --argjson me "$me" '
+        def domain: ascii_downcase | split("@")[1] // "";
+        (.address | domain | sub("^[^.]*\\."; "")) as $provider
+        | def ours: type == "string" and test("^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$") and $provider != "" and (domain | endswith("." + $provider));
+        . as $old
+        | if ($me.address | ours) then
+            .address = $me.address
+            | .tenant = ($me.address | domain | rtrimstr("." + $provider))
+            | .formerAddresses = [($me.former_addresses // [])[] | select(ours) | ascii_downcase]
+          else . end
+        | if .address == $old.address and .formerAddresses == ($old.formerAddresses // []) then empty else . end
+    ' "$file" 2>/dev/null) || return 0
+    ( umask 077; printf '%s\n' "$new" > "${file}.tmp$$" ) && mv "${file}.tmp$$" "$file" || rm -f "${file}.tmp$$"
 }
 
 # Decrypt and verify an inbox file at intake (AMP 14.6), in place. Does nothing for a plaintext message or one
