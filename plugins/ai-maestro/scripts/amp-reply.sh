@@ -271,8 +271,11 @@ if [ -z "$VIA_PROVIDER" ]; then
     for _f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
         [ -f "$_f" ] && [ -n "$_orig_to" ] || continue
         [[ "$(jq -r '.provider // empty' "$_f" 2>/dev/null)" == *.local ]] && continue
-        # A former address only receives (AMP 22.5.6): the reply leaves from the current one, through the same provider
-        jq -e --arg to "$_orig_to" '[.address, (.formerAddresses // [])[]] | map(strings | ascii_downcase) | index($to)' "$_f" >/dev/null 2>&1 && { VIA_PROVIDER=$(basename "$_f" .json); break; }
+        amp_sender_address "$(cat "$_f")" "$_orig_to" >/dev/null 2>&1 || continue
+        VIA_PROVIDER=$(basename "$_f" .json)
+        # The agent's second address there: the correspondent knows only that one (AMP 22.5.6)
+        [ "$(jq -r '.address // empty | ascii_downcase' "$_f" 2>/dev/null)" = "$_orig_to" ] || SEND_ARGS+=(--from "$_orig_to")
+        break
     done
 fi
 [ -n "$VIA_PROVIDER" ] && SEND_ARGS+=(--provider "$VIA_PROVIDER")

@@ -66,6 +66,7 @@ ATTACH_AFP=()
 AFP_INCLUDE_LINK=false
 ENCRYPT=false
 VIA_PROVIDER=""
+FROM_ALIAS=""
 
 show_help() {
     echo "Usage: amp-send <recipient> <subject> <message> [options]"
@@ -104,6 +105,8 @@ show_help() {
     echo "                              agent is not registered with goes through its own provider,"
     echo "                              which forwards it (AMP 06); this picks which one when it has"
     echo "                              several. Not used for a local address or with --encrypt"
+    echo "  --from ADDRESS            Send from this address, when the agent has two at the provider."
+    echo "                              amp-reply sets it. Not used for a local address"
     echo "  --id UUID                 Operate as this agent (UUID from config.json)"
     echo "  --help, -h                Show this help"
     echo ""
@@ -170,6 +173,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --provider)
             VIA_PROVIDER="$2"
+            shift 2
+            ;;
+        --from)
+            FROM_ALIAS="$2"
             shift 2
             ;;
         --id)
@@ -274,7 +281,7 @@ send_encrypted() {
         echo "❌ Not sent: --encrypt needs a registration with the provider for ${full} (amp-register)."
         return 1
     fi
-    from=$(printf '%s' "$reg" | jq -r '.address // empty')
+    from=$(amp_sender_address "$reg" "$FROM_ALIAS") || { [ -z "$FROM_ALIAS" ] || return 1; }
     if [ -z "$from" ] || [ "$from" != "$(printf '%s' "$from" | tr '[:upper:]' '[:lower:]')" ]; then
         echo "❌ Not sent: this agent's address '${from}' is not lowercase, which an encrypted message needs (AMP 14.4)."
         return 1
@@ -310,7 +317,8 @@ send_encrypted() {
 
     # REST /v1/route takes the flat body for every provider (AMP 08 "Request Format Variants", 14.5.6 step 7);
     # the provider adds id and timestamp, and amp/0.2 for an encrypted payload
-    body=$(printf '%s' "$out" | jq -c '{to: .envelope.to, subject: .envelope.subject, priority: .envelope.priority, payload, signature: .envelope.signature}')
+    body=$(printf '%s' "$out" | jq -c '{to: .envelope.to, subject: .envelope.subject, priority: .envelope.priority, payload, signature: .envelope.signature}
+        + (if $from == $main then {} else {from: $from} end)' --arg from "$from" --arg main "$(printf '%s' "$reg" | jq -r '.address // empty')")
     local body_file
     body_file=$(mktemp)
     printf '%s' "$body" > "$body_file"
@@ -1001,7 +1009,8 @@ else
     API_URL=$(echo "$REGISTRATION" | jq -r '.apiUrl')
     API_KEY=$(echo "$REGISTRATION" | jq -r '.apiKey')
     ROUTE_URL=$(echo "$REGISTRATION" | jq -r '.routeUrl // empty')
-    EXTERNAL_ADDRESS=$(echo "$REGISTRATION" | jq -r '.address')
+    MAIN_ADDRESS=$(echo "$REGISTRATION" | jq -r '.address')
+    EXTERNAL_ADDRESS=$(amp_sender_address "$REGISTRATION" "$FROM_ALIAS") || exit 1
 
     # Update the 'from' address to use external address
     MESSAGE_JSON=$(echo "$MESSAGE_JSON" | jq --arg from "$EXTERNAL_ADDRESS" '.envelope.from = $from')
@@ -1022,7 +1031,8 @@ else
 
     # REST /v1/route takes the flat body and the provider builds the envelope (AMP 08, "Request Format
     # Variants"); {envelope, payload} is only for provider-to-provider federation
-    EXT_SEND_BODY=$(echo "$MESSAGE_JSON" | jq '{
+    # 'from' only for the second address: a provider without them takes the sender from the API key (AMP 08)
+    EXT_SEND_BODY=$(echo "$MESSAGE_JSON" | jq --arg main "$MAIN_ADDRESS" '{
         to: .envelope.to,
         subject: .envelope.subject,
         priority: (.envelope.priority // "normal"),
@@ -1030,7 +1040,7 @@ else
         thread_id: (.envelope.thread_id // null),
         payload: (.payload | if .attachments then .attachments = [.attachments[] | del(.local_path)] else . end),
         signature: .envelope.signature
-    }')
+    } + (if .envelope.from == $main then {} else {from: .envelope.from} end)')
     EXT_SEND_URL="${ROUTE_URL:-${API_URL}/v1/route}"
     RESPONSE=$(curl -s -w "\n%{http_code}" --connect-timeout 5 --max-time 15 \
         -X POST "${EXT_SEND_URL}" \
