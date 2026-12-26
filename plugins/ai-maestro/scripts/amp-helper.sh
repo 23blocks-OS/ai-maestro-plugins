@@ -1274,7 +1274,19 @@ amp_e2e_register_fields() {
     out=$(amp_e2e ensure 2>/dev/null) && printf '%s' "$out" | jq -ce '{encryption_keys, encryption_policy}' 2>/dev/null || echo '{}'
 }
 
-# Every address this agent answers to, lowercase, as a JSON array. A former address still receives (AMP 22.5.6).
+# The sender address for a message through one registration: its address, or the one --from names. The agent's other
+# address there (formerAddresses) is an alias that also sends (AMP 22.5.6); any other address is refused.
+# Usage: amp_sender_address <registration json> [from]
+amp_sender_address() {
+    local want
+    want=$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')
+    printf '%s' "$1" | jq -er --arg want "$want" 'if $want == "" then .address // empty
+        else [.address, (.formerAddresses // [])[]] | map(strings | select(ascii_downcase == $want)) | first // empty end' && return 0
+    [ -z "$want" ] || echo "Error: ${2} is not an address of this agent at $(printf '%s' "$1" | jq -r '.provider // "this provider"')." >&2
+    return 1
+}
+
+# Every address this agent answers to, lowercase, as a JSON array. A second address also works (AMP 22.5.6).
 amp_own_addresses_json() {
     local f
     {
