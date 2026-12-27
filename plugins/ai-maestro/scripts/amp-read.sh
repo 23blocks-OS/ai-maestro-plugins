@@ -123,6 +123,11 @@ require_init
 # An end-to-end encrypted message is decrypted and checked once, when it is first read (AMP 14.6 intake)
 if [ "$BOX" = "inbox" ] && _amp_msg_file=$(find_message_file "$MESSAGE_ID" "$AMP_INBOX_DIR"); then
     amp_e2e_intake_file "$_amp_msg_file"
+    # A channel notice (AMP 14.18.4) is only a hint: read the list, whoever sent it
+    if [ "$(jq -r '.payload.context.amp_notice? // empty' "$_amp_msg_file" 2>/dev/null)" = "channel" ]; then
+        amp_channel_sync_all now
+        echo "See: amp-encryption channels" >&2
+    fi
 fi
 
 # Read the message (set -e will exit on failure)
@@ -228,6 +233,10 @@ if [ "$msg_type" = "encrypted" ] || [ "$(echo "$MESSAGE" | jq -r '.security.e2e.
         e2e_unknown=$(echo "$MESSAGE" | jq -r '(.security.e2e.unknown_keys // []) | join(", ")')
         [ -n "$e2e_unknown" ] && echo "Also readable by keys this agent does not know: ${e2e_unknown}"
     fi
+elif [ "$(echo "$MESSAGE" | jq -r '.security.e2e.error // empty')" = "encryption_required" ]; then
+    echo "Encrypted: NO, and this sender has an encryption channel with you; the content is not shown"
+elif [ "$(echo "$MESSAGE" | jq -r '.security.e2e.encrypted == false')" = "true" ]; then
+    echo "Encrypted: no (sent before your encryption channel with this sender started, or after it ended)"
 fi
 
 if [ -n "$in_reply_to" ]; then

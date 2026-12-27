@@ -274,8 +274,8 @@ send_encrypted() {
         for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
             [ -f "$f" ] && [[ "$(jq -r '.provider // empty' "$f")" == *.local ]] && { reg=$(cat "$f"); break; }
         done
-    elif is_registered "$ADDR_PROVIDER"; then
-        reg=$(get_registration "$ADDR_PROVIDER")
+    elif f=$(send_registration_for "$ADDR_PROVIDER" 2>/dev/null); then
+        reg=$(get_registration "$f")
     fi
     if [ -z "$reg" ]; then
         echo "❌ Not sent: --encrypt needs a registration with the provider for ${full} (amp-register)."
@@ -312,6 +312,8 @@ send_encrypted() {
          + (if $irt == "" then {} else {in_reply_to: $irt} end)')
     if ! out=$(printf '%s' "$req" | amp_e2e seal); then
         echo "❌ Not sent (and not sent in plaintext): $(printf '%s' "$out" | jq -r '.message // "the encryption helper failed"' 2>/dev/null) [$(printf '%s' "$out" | jq -r '.error // "error"' 2>/dev/null)]"
+        # In a channel, the provider stops serving the keys when it has ended
+        [ "$ADDR_IS_LOCAL" = true ] || [ "$(amp_channel_state "$from" "$full")" != "active" ] || channel_changed "$f"
         return 1
     fi
 
@@ -332,6 +334,7 @@ send_encrypted() {
         200|201|202) ;;
         *)
             echo "❌ Not sent (HTTP ${code}): $(printf '%s' "$res" | jq -r '[.error, .message] | map(select(. != null)) | join(": ")' 2>/dev/null)"
+            [ "$(printf '%s' "$res" | jq -r '.error // empty' 2>/dev/null)" = "encryption_not_allowed" ] && [ "$ADDR_IS_LOCAL" != true ] && channel_changed "$f"
             return 1 ;;
     esac
 
@@ -353,6 +356,38 @@ send_encrypted() {
     echo "  Encrypted: yes, to key $(printf '%s' "$out" | jq -r '.recipient_key')"
 }
 
+# The provider's answer says this agent's list of channels is old: read it again. Nothing is sent again by itself.
+channel_changed() {
+    amp_channel_sync "${AMP_REGISTRATIONS_DIR}/$1.json" now
+    echo "   Encryption with this address has changed. See: amp-encryption channels"
+}
+
+# An encryption channel (AMP 14.18) decides for its address: always encrypted while active, and after it ended nothing in
+# plaintext until the operator allows it (14.9.6)
+parse_address "$RECIPIENT"
+if [ "$ADDR_IS_LOCAL" != true ] && [ -e "$AMP_CHANNELS_FILE" ]; then
+    _to=$(parsed_address | tr '[:upper:]' '[:lower:]')
+    _via=$(send_registration_for "$ADDR_PROVIDER") || exit 1
+    _from=$(amp_sender_address "$(get_registration "$_via")" "$FROM_ALIAS") || exit 1
+    _state=$(amp_channel_state "$_from" "$_to")
+    case "$_state" in
+        active) ENCRYPT=true ;;
+        over*)
+            echo "❌ Not sent: the encryption channel with ${_to} has ended (${_state#over })."
+            echo "   Nothing goes to this address without encryption until your operator allows it at a terminal:"
+            echo "   amp-encryption allow-plain ${_to}"
+            echo "   Or ask for a new channel: amp-encryption ask ${_to}"
+            exit 1 ;;
+        other*)
+            echo "❌ Not sent: your encryption channel with ${_to} is with your address ${_state#other }. Send with --from ${_state#other }."
+            exit 1 ;;
+        damaged)
+            echo "❌ Not sent: ${AMP_CHANNELS_FILE} cannot be read, so it is not known whether ${_to} needs encryption."
+            echo "   Move the file away and run: amp-encryption channels"
+            exit 1 ;;
+    esac
+fi
+
 if [ "$ENCRYPT" = true ]; then
     if [ ${#ATTACH_FILES[@]} -gt 0 ] || [ ${#ATTACH_AFP[@]} -gt 0 ]; then
         echo "Error: --encrypt cannot carry attachments yet (encrypted attachments are not in this version)."
@@ -361,6 +396,14 @@ if [ "$ENCRYPT" = true ]; then
     amp_e2e_require || exit 1
     send_encrypted || exit 1
     exit 0
+fi
+
+# Determine routing
+ROUTE=$(get_message_route "$RECIPIENT")
+
+SEND_PROVIDER="$ROUTE"
+if [ "$ROUTE" != "local" ]; then
+    SEND_PROVIDER=$(send_registration_for "$ROUTE") || exit 1
 fi
 
 # =============================================================================
@@ -421,65 +464,6 @@ if [ ${#ATTACH_AFP[@]} -gt 0 ]; then
         echo "  AFP reference: $(echo "$afp_att" | jq -r '.ref') ($(format_file_size "$(echo "$afp_att" | jq -r '.size')"))"
         ATTACHMENTS_JSON=$(echo "$ATTACHMENTS_JSON" | jq --argjson att "$afp_att" '. + [$att]')
     done
-fi
-
-# Determine routing
-ROUTE=$(get_message_route "$RECIPIENT")
-
-# The registration an external message goes out through. A recipient on a provider this agent is not registered
-# with goes to the agent's own provider, which federates it (AMP 01 "Cross-Provider Messaging", 06 "Cross-Provider
-# Message Flow"). Order: --provider; the recipient's provider; the only external registration; the one holding the
-# primary address. Never the local (.local) provider unless --provider names it.
-send_registration_for() {
-    local route="$1" via f p prov addr candidates=() primary=() all=()
-    via=$(printf '%s' "$VIA_PROVIDER" | tr '[:upper:]' '[:lower:]')
-    if [ -n "$via" ] && [[ ! "$via" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
-        echo "Error: --provider must be a provider name such as example.com" >&2
-        return 1
-    fi
-    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
-        [ -f "$f" ] || continue
-        p=$(basename "$f" .json)
-        prov=$(jq -r '.provider // empty' "$f" 2>/dev/null | tr '[:upper:]' '[:lower:]')
-        addr=$(jq -r '.address // empty' "$f" 2>/dev/null)
-        all+=("$p ($addr)")
-        if [ -n "$via" ]; then
-            if [ "$p" = "$via" ] || [ "$prov" = "$via" ]; then echo "$p"; return 0; fi
-            continue
-        fi
-        # The registration with the recipient's provider wins (its file name may carry the tenant)
-        if [ "$p" = "$route" ] || [ "$prov" = "$route" ]; then echo "$p"; return 0; fi
-        [[ "$prov" == *.local || "$p" == *.local || "${addr##*@}" == *.local ]] && continue
-        candidates+=("$p")
-        [ -n "$AMP_ADDRESS" ] && [ "$addr" = "$AMP_ADDRESS" ] && primary+=("$p")
-    done
-    if [ -n "$via" ]; then
-        echo "Error: Not registered with provider '${via}' (--provider). This agent's registrations:" >&2
-        for p in "${all[@]}"; do echo "  $p" >&2; done
-        return 1
-    fi
-    if [ ${#candidates[@]} -eq 1 ]; then echo "${candidates[0]}"; return 0; fi
-    if [ ${#primary[@]} -eq 1 ]; then echo "${primary[0]}"; return 0; fi
-    if [ ${#candidates[@]} -eq 0 ]; then
-        {
-            echo "Error: Not registered with provider '${route}'"
-            echo ""
-            echo "To send messages to ${route}, register with it, or with any provider that forwards to it:"
-            echo "  amp-register --provider ${route}"
-        } >&2
-        return 1
-    fi
-    {
-        echo "Error: this agent is not registered with '${route}', and more than one of its providers could forward the message:"
-        for p in "${candidates[@]}"; do echo "  $p ($(jq -r '.address // empty' "${AMP_REGISTRATIONS_DIR}/${p}.json" 2>/dev/null))"; done
-        echo "Choose one with --provider <provider>."
-    } >&2
-    return 1
-}
-
-SEND_PROVIDER="$ROUTE"
-if [ "$ROUTE" != "local" ]; then
-    SEND_PROVIDER=$(send_registration_for "$ROUTE") || exit 1
 fi
 
 # Create the message
@@ -1080,6 +1064,7 @@ else
         if [ -n "$ERROR_MSG" ] && [ "$ERROR_MSG" != "null" ]; then
             echo "   Error: ${ERROR_MSG}"
         fi
+        [ "$(echo "$BODY" | jq -r '.error // empty' 2>/dev/null)" = "encryption_required" ] && channel_changed "$SEND_PROVIDER"
         exit 1
     fi
 fi
