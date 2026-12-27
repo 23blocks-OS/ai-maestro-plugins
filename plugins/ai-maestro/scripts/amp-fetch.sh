@@ -207,6 +207,12 @@ for provider in "${PROVIDERS[@]}"; do
                 amp_registration_refresh "$REG_FILE"
             fi
             EXTERNAL_ADDRESS=$(jq -r '.address' "$REG_FILE")
+            # Encryption channels (AMP 14.18): a notice of the provider is only a hint to read the list now
+            if echo "$BODY" | jq -e 'any(.messages[]?.payload.context?; .amp_notice? == "channel")' >/dev/null 2>&1; then
+                amp_channel_sync "$REG_FILE" now
+            else
+                amp_channel_sync "$REG_FILE"
+            fi
         fi
 
         # Parse messages

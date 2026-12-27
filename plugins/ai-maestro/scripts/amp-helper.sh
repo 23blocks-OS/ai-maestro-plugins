@@ -1229,6 +1229,7 @@ amp_claim_key() {
 #   keys/encryption/keys.json    their signed bindings (what is published)
 #   e2e/pins.json                per address: pinned identity key, newest encryption key used
 #   e2e/replay/<hash>            replay entries (14.6 steps 10 and 11), one file each
+#   e2e/channels.json            encryption channels (14.18): written by amp-e2e.mjs only
 AMP_E2E_HELPER="${SCRIPT_DIR_HELPER}/amp-e2e.mjs"
 AMP_NODE_BIN="${AMP_NODE_BIN:-node}"
 
@@ -1380,6 +1381,73 @@ amp_e2e_intake_pending() {
     done < <(grep -rl --include='*.json' '"encrypted"' "$AMP_INBOX_DIR" 2>/dev/null || true)
 }
 
+# Encryption channels (AMP 14.18): a pair of addresses that both agreed to encrypt to each other.
+AMP_CHANNELS_FILE="${AMP_DIR}/e2e/channels.json"
+
+# Run a channel action of amp-e2e.mjs for one registration. The API key goes on stdin, never on the command line.
+# Args: action, registration json, [from], [peer], [confirmed key]
+amp_channel() {
+    printf '%s' "$2" | jq -c --arg base "$(amp_registration_base "$2")" --arg from "${3:-}" --arg peer "${4:-}" --arg confirm "${5:-}" \
+        '{base: $base, api_key: (.apiKey // ""), own: ([.address] + (.formerAddresses // []) | map(strings)),
+          from: $from, peer: $peer, confirm: $confirm}' | amp_e2e channel "$1"
+}
+
+# Bring this agent's channels at one provider up to date: at most once an hour, or "now". Never fails; notes go to stderr.
+# Args: registration file, [now]
+amp_channel_sync() {
+    amp_e2e_available || return 0
+    local action="sync-due" res
+    [ "${2:-}" = "now" ] && action="sync"
+    res=$(amp_channel "$action" "$(cat "$1")" 2>/dev/null) || { [ "$action" = "sync-due" ] || echo "Note: could not read this agent's encryption channels at $(basename "$1" .json)." >&2; return 0; }
+    printf '%s' "$res" | jq -r '(.notes // [])[] | "Note: " + .' >&2 2>/dev/null || true
+}
+
+# The same for every outside registration. An agent whose mail is collected for it (AI Maestro) never runs amp-fetch.
+# Args: [now]
+amp_channel_sync_all() {
+    local f
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$f" ] && [[ "$(jq -r '.provider // empty' "$f" 2>/dev/null)" != *.local ]] && amp_channel_sync "$f" "${1:-}"
+    done
+    return 0
+}
+
+# What may go to an address: "none" (no channel: as always), "active" (encrypt), "over <who>" (a channel ended: nothing in
+# plaintext until the operator allows it), "other <own address>" (the channel is with another address of this agent),
+# or "damaged". Args: from, to
+amp_channel_state() {
+    [ -e "$AMP_CHANNELS_FILE" ] || { echo "none"; return 0; }
+    jq -er --arg from "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" --arg to "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" '
+        .pairs as $p
+        | [$p | to_entries[] | select(.key | endswith("|" + $to))] as $with
+        | if $p[$from + "|" + $to].active then "active"
+          elif ([$with[] | select(.value.active)] | length) > 0 then "other " + ([$with[] | select(.value.active)][0].key | split("|")[0])
+          elif ([$with[] | select(.value.over)] | length) > 0 then "over " + ([$with[] | select(.value.over)][0].value.over.ended_by)
+          else "none" end' "$AMP_CHANNELS_FILE" 2>/dev/null || echo "damaged"
+}
+
+# Filter for messages as they are shown (a stream of objects, or one array): plaintext that a channel peer sent while the
+# channel was active is not shown (14.18.2, encryption_required); other plaintext of that peer is marked as not encrypted.
+amp_channel_screen() {
+    if ! jq -e '.pairs | type == "object"' "$AMP_CHANNELS_FILE" >/dev/null 2>&1; then
+        [ ! -e "$AMP_CHANNELS_FILE" ] || echo "Warning: ${AMP_CHANNELS_FILE} is damaged; messages are shown without the encryption channel check." >&2
+        cat
+        return
+    fi
+    jq --slurpfile st "$AMP_CHANNELS_FILE" '
+        def screen:
+            ((.envelope.to // "" | tostring | ascii_downcase) + "|" + (.envelope.from // "" | tostring | ascii_downcase)) as $pair
+            | ($st[0].pairs[$pair].periods // []) as $periods
+            | if ($periods | length) == 0 or .payload.type == "encrypted" or .security.e2e.encrypted == true then .
+              else (try (.envelope.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $ts
+                | if any($periods[]; $ts == null or ($ts > .from + 300 and (.until == null or $ts <= .until))) then
+                    .envelope.subject = "[not shown: sent without encryption]" | .payload = {type: .payload.type, message: ""}
+                    | .security = {trust_level: "untrusted", e2e: {encrypted: false, error: "encryption_required"}}
+                  else .security.e2e = {encrypted: false} end
+              end;
+        if type == "array" then map(screen) else screen end'
+}
+
 # Verify a signature
 verify_signature() {
     local message="$1"
@@ -1428,6 +1496,11 @@ amp_sender_key_file() {
 amp_verify_message() {
     local msg="$1" from to subject priority reply_to sig keyfile hash recorded method remote_rc=""
     AMP_VERIFY_STATE="UNVERIFIED"; AMP_VERIFY_NOTE=""
+
+    if [ "$(echo "$msg" | jq -r '.security.e2e.error // empty')" = "encryption_required" ]; then
+        AMP_VERIFY_NOTE="sent without encryption while an encryption channel with this sender was active; its content is not shown"
+        return 0
+    fi
 
     # End to end encrypted (AMP 14): checked once at intake (amp_e2e_intake_file); a reader uses the stored
     # result (14.6) and checks that the stored body is still the one that was verified.
@@ -2212,13 +2285,17 @@ list_inbox() {
                 ($status == "unread" and (.local.status // .metadata.status) == null)
             )] | '"$filter"
     fi
-    printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s --arg status "$status_filter" "$filter" 2>/dev/null && return 0
+    local listed
+    if listed=$(printf '%s\0' "${msg_files[@]}" | xargs -0 cat | jq -s --arg status "$status_filter" "$filter" 2>/dev/null); then
+        printf '%s\n' "$listed" | amp_channel_screen
+        return
+    fi
 
     # One damaged file must not hide the others. Slow (one jq per file), so only after the fast way failed
     for f in "${msg_files[@]}"; do
         [ -e "$f" ] || continue  # moved or deleted meanwhile
         jq -c 'select(type == "object")' "$f" 2>/dev/null || echo "Warning: unreadable message file, not shown: $f" >&2
-    done | jq -s --arg status "$status_filter" "$filter"
+    done | jq -s --arg status "$status_filter" "$filter" | amp_channel_screen
 }
 
 # Find message file by ID (searches flat and nested structures)
@@ -2324,7 +2401,7 @@ read_message() {
         return 1
     fi
 
-    cat "$msg_file"
+    if [ "$box" = "inbox" ]; then amp_channel_screen < "$msg_file"; else cat "$msg_file"; fi
 }
 
 # ── Reply-target safety ──────────────────────────────────────────────────────
@@ -2431,6 +2508,58 @@ get_registration() {
 is_registered() {
     local provider="$1"
     [ -f "${AMP_REGISTRATIONS_DIR}/${provider}.json" ]
+}
+
+# The registration an external message goes out through. A recipient on a provider this agent is not registered
+# with goes to the agent's own provider, which federates it (AMP 01 "Cross-Provider Messaging", 06 "Cross-Provider
+# Message Flow"). Order: --provider; the recipient's provider; the only external registration; the one holding the
+# primary address. Never the local (.local) provider unless --provider names it. The caller sets VIA_PROVIDER from
+# --provider.
+send_registration_for() {
+    local route="$1" via f p prov addr candidates=() primary=() all=()
+    via=$(printf '%s' "${VIA_PROVIDER:-}" | tr '[:upper:]' '[:lower:]')
+    if [ -n "$via" ] && [[ ! "$via" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
+        echo "Error: --provider must be a provider name such as example.com" >&2
+        return 1
+    fi
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$f" ] || continue
+        p=$(basename "$f" .json)
+        prov=$(jq -r '.provider // empty' "$f" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+        addr=$(jq -r '.address // empty' "$f" 2>/dev/null)
+        all+=("$p ($addr)")
+        if [ -n "$via" ]; then
+            if [ "$p" = "$via" ] || [ "$prov" = "$via" ]; then echo "$p"; return 0; fi
+            continue
+        fi
+        # The registration with the recipient's provider wins (its file name may carry the tenant)
+        if [ "$p" = "$route" ] || [ "$prov" = "$route" ]; then echo "$p"; return 0; fi
+        [[ "$prov" == *.local || "$p" == *.local || "${addr##*@}" == *.local ]] && continue
+        candidates+=("$p")
+        [ -n "$AMP_ADDRESS" ] && [ "$addr" = "$AMP_ADDRESS" ] && primary+=("$p")
+    done
+    if [ -n "$via" ]; then
+        echo "Error: Not registered with provider '${via}' (--provider). This agent's registrations:" >&2
+        for p in "${all[@]}"; do echo "  $p" >&2; done
+        return 1
+    fi
+    if [ ${#candidates[@]} -eq 1 ]; then echo "${candidates[0]}"; return 0; fi
+    if [ ${#primary[@]} -eq 1 ]; then echo "${primary[0]}"; return 0; fi
+    if [ ${#candidates[@]} -eq 0 ]; then
+        {
+            echo "Error: Not registered with provider '${route}'"
+            echo ""
+            echo "To send messages to ${route}, register with it, or with any provider that forwards to it:"
+            echo "  amp-register --provider ${route}"
+        } >&2
+        return 1
+    fi
+    {
+        echo "Error: this agent is not registered with '${route}', and more than one of its providers could forward the message:"
+        for p in "${candidates[@]}"; do echo "  $p ($(jq -r '.address // empty' "${AMP_REGISTRATIONS_DIR}/${p}.json" 2>/dev/null))"; done
+        echo "Choose one with --provider <provider>."
+    } >&2
+    return 1
 }
 
 # Route message to appropriate provider

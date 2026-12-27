@@ -8,6 +8,13 @@
 #                           this agent is registered with (PATCH /v1/agents/me). Safe to repeat.
 #   amp-encryption status   Show this agent's keys and what each provider publishes.
 #
+# Encryption channels (AMP 14.18), at a provider that offers them: two agents that both agreed.
+#   amp-encryption channels                 List them, with the safety number of each.
+#   amp-encryption ask|accept|end <address> Ask for one, accept an ask, end one (or decline an ask).
+#   amp-encryption allow-plain <address>    After a channel ended: let mail without encryption go there again.
+#   amp-encryption trust-key <address>      The other agent has a new identity key: accept it.
+# The last two are the operator's decision, so they ask at a terminal.
+#
 # Needs Node.js 24. Agents made before encryption existed get their key with `setup`
 # (or with amp-register --force). A new agent gets it at amp-init.
 # =============================================================================
@@ -29,21 +36,43 @@ unset _amp_prev _amp_arg
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/amp-helper.sh"
 
-ACTION=""
+usage() {
+    echo "Usage: amp-encryption [--id UUID] <command>"
+    echo ""
+    echo "  setup                  Make this agent's encryption key if needed and publish it to its providers"
+    echo "  status                 Show this agent's encryption keys and what its providers publish"
+    echo ""
+    echo "Encryption channels: text messages between two agents that both agreed are encrypted"
+    echo "  channels [--json]      List this agent's channels and open asks"
+    echo "  ask <address>          Ask another agent for a channel (open for 7 days)"
+    echo "  accept <address>       Accept its ask"
+    echo "  end <address>          End the channel, decline an ask, or take your own ask back"
+    echo "  allow-plain <address>  Operator only: after a channel ended, allow mail without encryption again"
+    echo "  trust-key <address>    Operator only: accept the new identity key of the other agent"
+    echo ""
+    echo "  --from ADDRESS         Your second address at the provider"
+    echo "  --provider NAME        The provider, when the agent has more than one that could be meant"
+}
+
+ACTION=""; PEER=""; FROM_ALIAS=""; JSON_OUTPUT=false; VIA_PROVIDER=""
 while [[ $# -gt 0 ]]; do
     case $1 in
-        setup|status) ACTION="$1"; shift ;;
+        setup|status|channels) ACTION="$1"; shift ;;
+        ask|accept|end|allow-plain|trust-key)
+            ACTION="$1"; PEER="${2:-}"
+            [[ "$PEER" == *@* ]] || { echo "Error: ${ACTION} needs the full address of the other agent."; exit 1; }
+            shift 2 ;;
+        --from|--provider)
+            [ -n "${2:-}" ] || { echo "Error: $1 needs a value."; exit 1; }
+            if [ "$1" = "--from" ]; then FROM_ALIAS="$2"; else VIA_PROVIDER="$2"; fi
+            shift 2 ;;
+        --json) JSON_OUTPUT=true; shift ;;
         --id) shift 2 ;;
-        --help|-h)
-            echo "Usage: amp-encryption [--id UUID] setup|status"
-            echo ""
-            echo "  setup    Make this agent's encryption key if needed and publish it to its providers"
-            echo "  status   Show this agent's encryption keys and what its providers publish"
-            exit 0 ;;
+        --help|-h) usage; exit 0 ;;
         *) echo "Unknown argument: $1"; echo "Run 'amp-encryption --help' for usage."; exit 1 ;;
     esac
 done
-[ -n "$ACTION" ] || { echo "Usage: amp-encryption [--id UUID] setup|status"; exit 1; }
+[ -n "$ACTION" ] || { usage; exit 1; }
 
 require_init
 amp_e2e_require || exit 1
@@ -92,6 +121,110 @@ if [ "$ACTION" = "setup" ]; then
         esac
     done < <(registrations)
     [ "$published" -gt 0 ] || echo "  No provider published it yet (no registration answered)."
+    exit 0
+fi
+
+# =============================================================================
+# Encryption channels
+# =============================================================================
+
+show_channels() {
+    jq -r '
+        def number: if .safety_number then "\n      Safety number: " + .safety_number else "" end;
+        (.channels // [])[]
+        | if .state == "active" then "  🔒 \(.peer): encrypted since \(.since)" + number
+          elif .state == "over" then "  ⛔ \(.peer): the channel ended (\(.ended_by)). Nothing goes there without encryption until your operator allows it: amp-encryption allow-plain \(.peer)"
+          elif .state == "not_checked" then "  ⚠️  \(.peer): not used, \(.problem)"
+          elif .incoming and (.approved | not) then "  ✉️  \(.peer) asks for a channel (until \(.expires_at)). A person on your side must agree at the provider first."
+          elif .incoming then "  ✉️  \(.peer) asks for a channel (until \(.expires_at)): amp-encryption accept \(.peer), or end \(.peer) to decline" + number
+          elif (.approved | not) then "  … you asked \(.peer) (until \(.expires_at)). A person on your side must agree at the provider first."
+          else "  … you asked \(.peer) (until \(.expires_at)). No answer yet." end
+          + (if .own then "\n      Your address: \(.own)" else "" end)'
+}
+show_notes() { jq -r '(.notes // [])[] | "Note: " + .'; }
+
+if [ "$ACTION" = "channels" ]; then
+    ALL='[]'; offered=false; failed=false
+    for f in "${AMP_REGISTRATIONS_DIR}"/*.json; do
+        [ -f "$f" ] || continue
+        [[ "$(jq -r '.provider // empty' "$f")" == *.local ]] && [ -z "$VIA_PROVIDER" ] && continue
+        [ -z "$VIA_PROVIDER" ] || [ "$(basename "$f" .json)" = "$VIA_PROVIDER" ] || [ "$(jq -r '.provider // empty' "$f")" = "$VIA_PROVIDER" ] || continue
+        if ! res=$(amp_channel sync "$(cat "$f")" 2>/dev/null); then
+            echo "Error: could not read the channels at $(basename "$f" .json): $(printf '%s' "$res" | jq -r '.message // "no answer"' 2>/dev/null)" >&2
+            failed=true; continue
+        fi
+        [ "$(printf '%s' "$res" | jq -r '.supported')" = "true" ] && offered=true
+        printf '%s' "$res" | show_notes >&2
+        ALL=$(jq -cn --argjson a "$ALL" --argjson r "$res" '$a + $r.channels')
+    done
+    if [ "$JSON_OUTPUT" = true ]; then printf '%s\n' "$ALL" | jq .
+    elif [ "$(printf '%s' "$ALL" | jq 'length')" -gt 0 ]; then
+        echo "Encryption channels:"
+        printf '%s' "$ALL" | jq '{channels: .}' | show_channels
+        echo ""
+        echo "Compare a safety number with the other person by phone: the same number means nobody is in between."
+    elif [ "$offered" = true ]; then echo "No encryption channels. Ask for one: amp-encryption ask <address>"
+    elif [ "$failed" = false ]; then echo "No provider of this agent offers encryption channels."
+    fi
+    [ "$failed" = false ] || exit 1
+    exit 0
+fi
+
+if [ -n "$PEER" ]; then
+    parse_address "$PEER"
+    PEER=$(parsed_address | tr '[:upper:]' '[:lower:]')
+    REG=$(get_registration "$(send_registration_for "$ADDR_PROVIDER")") || exit 1
+    FROM=$(amp_sender_address "$REG" "$FROM_ALIAS" | tr '[:upper:]' '[:lower:]')
+    [ -n "$FROM" ] || exit 1
+    channel() {
+        local out
+        if out=$(amp_channel "$1" "$REG" "$FROM" "$PEER" "${2:-}"); then printf '%s' "$out"; return 0; fi
+        echo "❌ $(printf '%s' "$out" | jq -r '"\(.message // "it did not work") [\(.error // "error")]"' 2>/dev/null)" >&2
+        return 1
+    }
+    # The operator's own decision. A hurdle, not a protection: a program that controls a terminal can answer too
+    confirm() {
+        local answer
+        if [ ! -t 0 ]; then
+            echo "This is a decision for your operator, at a terminal: amp-encryption ${ACTION} ${PEER}"
+            exit 1
+        fi
+        read -r -p "Type the address to confirm: " answer
+        [ "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" = "$PEER" ] || { echo "Nothing changed."; exit 1; }
+    }
+    case "$ACTION" in
+        ask)
+            out=$(channel ask) || exit 1
+            echo "✅ Asked ${PEER} for an encryption channel."
+            [ "$(printf '%s' "$out" | jq -r '.approved')" = "true" ] || echo "   A person on your side must agree at the provider first." ;;
+        accept)
+            out=$(channel accept) || exit 1
+            if [ "$(printf '%s' "$out" | jq -r '.status')" = "active" ]; then echo "✅ Messages between ${FROM} and ${PEER} are now encrypted."
+            else echo "Noted. A person on your side must agree at the provider first; after that this agent accepts by itself at its next mail check."
+            fi ;;
+        end)
+            out=$(channel end) || exit 1
+            echo "✅ Ended."
+            [ "$(printf '%s' "$out" | jq -r '.was_active')" != "true" ] || echo "   Nothing goes to ${PEER} without encryption until your operator allows it: amp-encryption allow-plain ${PEER}" ;;
+        allow-plain)
+            [[ "$(amp_channel_state "$FROM" "$PEER")" == over* ]] || { echo "Nothing to allow: no ended channel holds back mail to ${PEER}."; exit 0; }
+            echo "The encryption channel with ${PEER} has ended. After this, messages to it can be read by the provider."
+            confirm
+            out=$(channel allow-plain) || exit 1
+            echo "✅ Mail to ${PEER} goes without encryption again." ;;
+        trust-key)
+            out=$(channel trust-key) || exit 1
+            if [ "$(printf '%s' "$out" | jq -r '.status')" = "nothing" ]; then echo "Nothing to accept: ${PEER} still has the key this agent knows."; exit 0; fi
+            new=$(printf '%s' "$out" | jq -r '.fingerprint')
+            echo "${PEER} has another identity key:"
+            echo "  before: $(printf '%s' "$out" | jq -r '.pinned')"
+            echo "  now:    ${new}"
+            echo "Check with the other person first, by phone or another way than AMP. A wrong key means somebody else can read and write as them."
+            confirm
+            out=$(channel trust-key "$new") || exit 1
+            echo "✅ The new key is accepted. A channel with the old key has ended: ask for a new one with amp-encryption ask ${PEER}" ;;
+    esac
+    printf '%s' "$out" | show_notes
     exit 0
 fi
 

@@ -269,6 +269,10 @@ presented_body() {
         echo "[end-to-end encrypted: not opened here, content not shown]"
         return
     fi
+    if [ "$(echo "$message_json" | jq -r '.security.e2e.error // empty')" = "encryption_required" ]; then
+        echo "[sent without encryption in an encryption channel: content not shown]"
+        return
+    fi
     body=$(echo "$message_json" | jq -r '.payload.message // ""')
     trust=$(message_trust "$message_json" "$verify_state")
     case "$trust" in
