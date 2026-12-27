@@ -1888,7 +1888,8 @@ async function seal2() {
   const i = readStdin();
   const to = String(i.to || "");
   const res = i.resolution || {};
-  if (!(i.provider_capabilities || []).includes("e2ee:v1")) refuse("encryption_not_supported", "your provider does not advertise e2ee:v1");
+  const channel = readChannels().pairs[`${i.from}|${to}`]?.active;
+  if (!channel && !(i.provider_capabilities || []).includes("e2ee:v1")) refuse("encryption_not_supported", "your provider does not advertise e2ee:v1");
   const idKey = publicKeyFrom(res.public_key);
   if (!idKey || idKey.asymmetricKeyType !== "ed25519") refuse("encryption_key_invalid", `${to} has no Ed25519 identity key in its resolution`);
   const idFp = fingerprint(idKey);
@@ -1914,7 +1915,6 @@ async function seal2() {
   if (sel.action === "stopped") refuse("encryption_stopped", `${to} stopped encryption with a signed Agent Card`);
   if (sel.action === "pin_conflict") refuse("pin_conflict", `${to}: ${sel.reason}. Not sent, and not sent in plaintext: check with the recipient's operator`);
   const recipient = verified.find((v) => v.value.fingerprint === sel.binding.fingerprint);
-  const channel = readChannels().pairs[`${i.from}|${to}`]?.active;
   if (channel) {
     const signed = channel.ask.from === to ? channel.ask : channel.accept;
     const signedKey = verified.find((v) => v.value.fingerprint === signed.from_encryption_fingerprint)?.value;
@@ -1996,7 +1996,6 @@ async function api(i, method, route, body) {
   return { status: r.status, json, skewed: Number.isFinite(date) && Math.abs(Date.now() - date) > CLOCK_SKEW };
 }
 var apiError = (r) => refuse(r.json.error || `http_${r.status}`, `${r.json.message || `the provider answered HTTP ${r.status}`}${r.json.details?.reason ? ` (${r.json.details.reason})` : ""}`);
-var supportsChannels = async (i) => ((await api(i, "GET", "/info")).json.capabilities || []).includes("e2ee-channels:v1");
 async function peerIdentity(i, peer) {
   let r;
   try {
@@ -2031,9 +2030,10 @@ async function listChannels(i) {
   let cursor = "";
   for (let page = 0; page < 100; page++) {
     const r = await api(i, "GET", "/agents/me/channels" + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
+    if (r.status === 404 && !cursor) return { all, offered: false, skewed: r.skewed };
     if (r.status !== 200 || !Array.isArray(r.json.channels)) apiError(r);
     all.push(...r.json.channels.filter((c) => typeof c?.channel_id === "string" && typeof c.peer === "string"));
-    if (!r.json.has_more) return { all, skewed: r.skewed };
+    if (!r.json.has_more) return { all, offered: true, skewed: r.skewed };
     if (!r.json.cursor || r.json.cursor === cursor) break;
     cursor = r.json.cursor;
   }
@@ -2051,7 +2051,7 @@ function endChannel(state, own, peer, id, by, { wasActive, from, until = Math.fl
   pair.over = { channel_id: id, ended_by: by };
 }
 async function sync(i, again = true) {
-  const { all, skewed } = await listChannels(i);
+  const { all, offered, skewed } = await listChannels(i);
   const list = all.filter((c) => i.own.includes(ownSide(c)));
   const before = readChannels();
   const ownKey = ownIdentity();
@@ -2142,7 +2142,7 @@ async function sync(i, again = true) {
     }
     if (accepted) return sync(i, false);
   }
-  return { supported: true, channels: describe(i, list, checked), notes };
+  return { supported: offered, channels: describe(i, list, checked), notes };
 }
 var askedRecord = (c, old) => ({
   channel_id: c.channel_id,
@@ -2255,15 +2255,11 @@ async function channelCommand(action, i) {
     await changeChannels((s) => void (s.providers[i.base] = { ...s.providers[i.base], checked: Date.now() }));
     action = "sync";
   }
-  if (!await supportsChannels(i)) {
-    if (action !== "sync") refuse("channels_not_supported", "this provider does not offer encryption channels");
-    await changeChannels((s) => void (s.providers[i.base] = { ...s.providers[i.base], checked: Date.now() }));
-    return { supported: false, channels: [], notes: [] };
-  }
   if (action === "sync") return sync(i);
   if (!peer || !i.own.includes(from) || peer === from) refuse("usage", "give the address of the other agent");
   if (action === "ask") {
-    const { skewed: skewed2 } = await listChannels(i);
+    const { offered: offered2, skewed: skewed2 } = await listChannels(i);
+    if (!offered2) refuse("channels_not_supported", "this provider does not offer encryption channels to this agent");
     if (skewed2) refuse("clock_wrong", "the clock of this computer is more than 5 minutes off; set it first");
     const id = await peerIdentity(i, peer);
     if (id.problem) refuse(id.conflict ? "identity_conflict" : "peer_unknown", id.problem);
@@ -2288,7 +2284,8 @@ async function channelCommand(action, i) {
     return { status: "asked", channel_id: statement.channel_id, approved: r.json.approved === true, ...await sync(i) };
   }
   await sync(i);
-  const { all, skewed } = await listChannels(i);
+  const { all, offered, skewed } = await listChannels(i);
+  if (!offered) refuse("channels_not_supported", "this provider does not offer encryption channels to this agent");
   if (skewed && action === "accept") refuse("clock_wrong", "the clock of this computer is more than 5 minutes off; set it first");
   const ended = readChannels().ended;
   const open2 = all.filter((c) => c.peer === peer && ownSide(c) === from && (c.state === "asked" || c.state === "active") && !ended[c.channel_id]);
