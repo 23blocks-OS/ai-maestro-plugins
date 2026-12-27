@@ -89,3 +89,19 @@ settings() { echo "$PROJ/.claude/settings.local.json"; }
     [[ "$output" == *"--permissions"* ]]
     [[ "$output" == *"messaging"* ]]
 }
+
+@test "create in an existing folder keeps its CLAUDE.md and .gitignore (ai-maestro #1326)" {
+    echo "my rules" > "$PROJ/CLAUDE.md"
+    echo "*.p12" > "$PROJ/.gitignore"
+    run create_project_template "$PROJ" bot full
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PROJ/CLAUDE.md")" = "my rules" ]
+    [ "$(cat "$PROJ/.gitignore")" = "*.p12" ]
+}
+
+@test "create in an empty folder writes both starter files" {
+    run create_project_template "$PROJ" bot full
+    [ "$status" -eq 0 ]
+    grep -q "bot" "$PROJ/CLAUDE.md"
+    grep -q "node_modules/" "$PROJ/.gitignore"
+}

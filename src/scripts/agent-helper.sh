@@ -349,6 +349,21 @@ write_agent_permissions() {
 # Project Template Functions
 # ============================================================================
 
+# Move a starter file into place. A file that is already there (--force-folder) is the user's: it stays as it is.
+install_starter_file() {
+    local tmp="$1" target="$2"
+    if [[ -e "$target" || -L "$target" ]]; then
+        rm -f "$tmp"
+        print_info "Kept the existing $target"
+        return 0
+    fi
+    mv "$tmp" "$target" || {
+        rm -f "$tmp"
+        print_error "Failed to create $target"
+        return 1
+    }
+}
+
 # Create project folder with templates
 # Args: dir name
 # Returns: 0 on success, 1 on failure
@@ -446,11 +461,7 @@ EOF
         return 1
     fi
 
-    mv "$tmp_claude" "$canonical_dir/CLAUDE.md" || {
-        rm -f "$tmp_claude"
-        print_error "Failed to create CLAUDE.md"
-        return 1
-    }
+    install_starter_file "$tmp_claude" "$canonical_dir/CLAUDE.md" || return 1
 
     # Create .gitignore atomically
     tmp_gitignore=$(mktemp) || {
@@ -496,11 +507,7 @@ GITIGNORE
         return 1
     fi
 
-    mv "$tmp_gitignore" "$canonical_dir/.gitignore" || {
-        rm -f "$tmp_gitignore"
-        print_error "Failed to create .gitignore"
-        return 1
-    }
+    install_starter_file "$tmp_gitignore" "$canonical_dir/.gitignore" || return 1
 
     # Initialize git if not exists with error logging
     # LOW-3: Capture and log git error instead of suppressing
